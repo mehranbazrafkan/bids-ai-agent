@@ -10,6 +10,7 @@ operation:
   (``GET /models`` reports this per entry, so the desktop app can flag
   what is ready to use offline);
 * :func:`start` — download a model in a background thread;
+* :func:`cancel` — stop that download and keep the bytes already fetched;
 * :func:`status` — how far that download has got, in bytes.
 
 The cache layout is the standard huggingface_hub one —
@@ -36,11 +37,12 @@ status rather than racing it.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Iterator, Optional
 
 try:                                                   # pragma: no cover
     from huggingface_hub import constants as hf_constants
@@ -56,7 +58,8 @@ POLL_SECONDS = 0.5
 _LOCK = threading.Lock()
 _STATE: Dict[str, Any] = {
     "name": "",
-    "status": "idle",          # idle | downloading | done | error
+    # idle | downloading | cancelling | cancelled | done | error
+    "status": "idle",
     "downloaded_bytes": 0,
     "total_bytes": None,
     "error": "",
@@ -64,6 +67,17 @@ _STATE: Dict[str, Any] = {
     "finished": 0.0,
 }
 _THREAD: Optional[threading.Thread] = None
+#: Set by :func:`cancel` and checked between download chunks by the
+#: worker's progress hook.  A ``threading.Event`` rather than a plain flag
+#: so the Hub's download thread sees the change without a GIL hand-off.
+_CANCEL = threading.Event()
+#: Serialises the temporary progress-hook replacement below.  Downloads are
+#: one-at-a-time, so this is belt and braces rather than a hot path.
+_HOOK_LOCK = threading.Lock()
+
+
+class DownloadCancelled(Exception):
+    """Raised inside the Hub download when the user presses Cancel."""
 
 
 # ---------------------------------------------------------------------------
@@ -192,10 +206,85 @@ def status() -> Dict[str, Any]:
         return dict(_STATE)
 
 
+def cancel() -> Dict[str, Any]:
+    """Ask the running download to stop; return the status immediately.
+
+    Cancellation is cooperative but prompt: the worker checks the event
+    before starting and the Hub's per-chunk progress update raises as soon
+    as the next chunk arrives.  Bytes already written stay in the cache,
+    so a later :func:`start` resumes instead of beginning again.  Cancelling
+    an idle or finished download is a no-op that returns the current state.
+    """
+    with _LOCK:
+        active = _STATE["status"] in ("downloading", "cancelling")
+        if active:
+            _STATE["status"] = "cancelling"
+            _CANCEL.set()
+    return status()
+
+
+@contextlib.contextmanager
+def _cancel_on_progress() -> Iterator[None]:
+    """Make the Hub's download progress bar raise when Cancel is pressed.
+
+    ``snapshot_download`` exposes no cancellation token.  It does, however,
+    wrap every file transfer in ``huggingface_hub.file_download``'s progress
+    context and call ``update`` for each chunk.  Wrapping that one function
+    lets the existing download abort at chunk granularity without forking
+    the Hub's downloader.  If the internals move, the check before and after
+    ``snapshot_download`` still turns the job into ``cancelled``; only the
+    in-flight abort becomes less immediate.
+    """
+    if not HAS_HF:
+        yield
+        return
+    try:                                               # pragma: no cover -
+        # Imported lazily so the module still imports in an environment
+        # without huggingface_hub (the tests stub it).
+        from huggingface_hub import file_download
+        original = file_download._get_progress_bar_context  # type: ignore[attr-defined]
+    except Exception:
+        yield
+        return
+
+    def checked_context(**kwargs: Any) -> Any:
+        original_context = original(**kwargs)
+
+        @contextlib.contextmanager
+        def checked() -> Iterator[Any]:
+            with original_context as bar:
+                original_update = bar.update
+
+                def update(*args: Any, **update_kwargs: Any) -> Any:
+                    if _CANCEL.is_set():
+                        raise DownloadCancelled
+                    return original_update(*args, **update_kwargs)
+
+                bar.update = update
+                yield bar
+
+        return checked()
+
+    with _HOOK_LOCK:
+        file_download._get_progress_bar_context = checked_context  # type: ignore[attr-defined]
+        try:
+            yield
+        finally:
+            file_download._get_progress_bar_context = original  # type: ignore[attr-defined]
+
+
 def _worker(name: str) -> None:
     """The background download: total first, then the fetch, with a
     sampler thread keeping the on-disk count fresh while it runs."""
     total = total_bytes(name)
+    if _CANCEL.is_set():
+        _publish(
+            name=name, status="cancelled",
+            downloaded_bytes=downloaded_bytes(name), total_bytes=total,
+            error="Download cancelled by user.",
+            started=time.time(), finished=time.time(),
+        )
+        return
     _publish(
         name=name, status="downloading", total_bytes=total,
         downloaded_bytes=downloaded_bytes(name), error="",
@@ -214,19 +303,47 @@ def _worker(name: str) -> None:
     try:
         if not HAS_HF:
             raise RuntimeError("huggingface_hub is not installed")
-        snapshot_download(name)
+        with _cancel_on_progress():
+            if _CANCEL.is_set():
+                raise DownloadCancelled
+            snapshot_download(name)
+    except DownloadCancelled:
+        _publish(
+            status="cancelled",
+            downloaded_bytes=downloaded_bytes(name),
+            error="Download cancelled by user.",
+            finished=time.time(),
+        )
     except Exception as exc:                           # noqa: BLE001
-        _publish(
-            status="error", error=f"{type(exc).__name__}: {exc}",
-            finished=time.time(),
-        )
+        if _CANCEL.is_set():
+            # The Hub may wrap our exception or fail while unwinding; the
+            # user's intent still wins over the error text.
+            _publish(
+                status="cancelled",
+                downloaded_bytes=downloaded_bytes(name),
+                error="Download cancelled by user.",
+                finished=time.time(),
+            )
+        else:
+            _publish(
+                status="error", error=f"{type(exc).__name__}: {exc}",
+                finished=time.time(),
+            )
     else:
-        _publish(
-            status="done", downloaded_bytes=downloaded_bytes(name),
-            finished=time.time(),
-        )
-        if total is not None:
-            _publish(downloaded_bytes=max(downloaded_bytes(name), 0))
+        if _CANCEL.is_set():
+            _publish(
+                status="cancelled",
+                downloaded_bytes=downloaded_bytes(name),
+                error="Download cancelled by user.",
+                finished=time.time(),
+            )
+        else:
+            _publish(
+                status="done", downloaded_bytes=downloaded_bytes(name),
+                finished=time.time(),
+            )
+            if total is not None:
+                _publish(downloaded_bytes=max(downloaded_bytes(name), 0))
     finally:
         stop.set()
 
@@ -244,7 +361,7 @@ def start(name: str) -> Dict[str, Any]:
         raise ValueError("a model name is required")
     global _THREAD
     with _LOCK:
-        running = _STATE["status"] == "downloading"
+        running = _STATE["status"] in ("downloading", "cancelling")
         same = _STATE["name"] == name
     if running and same:
         return status()
@@ -260,6 +377,7 @@ def start(name: str) -> Dict[str, Any]:
             downloaded_bytes=downloaded_bytes(name),
         )
         return status()
+    _CANCEL.clear()
     _publish(name=name, status="downloading", downloaded_bytes=0,
              total_bytes=None, error="")
     _THREAD = threading.Thread(
@@ -269,5 +387,5 @@ def start(name: str) -> Dict[str, Any]:
     return status()
 
 
-__all__ = ["cache_dir", "downloaded_bytes", "is_downloaded", "start", "status",
-           "total_bytes"]
+__all__ = ["cache_dir", "cancel", "downloaded_bytes", "is_downloaded", "start",
+           "status", "total_bytes"]

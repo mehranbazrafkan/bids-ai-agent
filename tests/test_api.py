@@ -1014,3 +1014,12 @@ class TestModelDownloads:
         assert data["status"] == "downloading"
         assert data["downloaded_bytes"] == 812_000
         assert data["total_bytes"] == 3_400_000
+
+    def test_cancel_answers_with_the_new_status(self, client, monkeypatch):
+        monkeypatch.setattr(
+            model_downloads, "cancel",
+            lambda: {"name": "stub/stub-7b", "status": "cancelling"},
+        )
+        resp = client.post("/models/download/cancel")
+        assert resp.status_code == 200
+        assert resp.get_json()["status"] == "cancelling"

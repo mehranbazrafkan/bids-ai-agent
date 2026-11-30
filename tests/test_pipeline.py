@@ -85,8 +85,10 @@ class TestPlannerPipeline:
         # the final model saw the assembled system message and the question
         assert final_messages[0].content.startswith("System: S")
         assert "[Summarized Evidence]" in final_messages[0].content
-        assert "[Issue / Application Context]" not in final_messages[0].content
+        # The issue travels in both stages; the raw evidence does not.
+        assert "[Issue / Application Context]" in final_messages[0].content
         assert "[Retrieved BIDS Knowledge" not in final_messages[0].content
+        assert "[File Content" not in final_messages[0].content
         assert final_messages[-1].content == "Explain."
 
     def test_runnable_llm_is_used_directly(self, kb_retriever):

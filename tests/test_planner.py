@@ -169,7 +169,7 @@ class TestExplainPath:
         assert system_prompt.startswith("System: SYSTEM BOUNDARY")
         assert user_prompt == "What does this error mean?"
         assert "[Summarized Evidence]" in system_prompt
-        assert "[Issue / Application Context]" not in system_prompt
+        assert "[Issue / Application Context]" in system_prompt
         assert "[Retrieved BIDS Knowledge" not in system_prompt
         assert "=== Knowledge Item" not in system_prompt
         # Stage A has the issue and retrieved knowledge.
@@ -467,10 +467,10 @@ class TestPipelineMechanics:
             file_content="TSV table: 3 columns, 12 data rows",
         )
         system_prompt = llm.calls[0][0].content
-        assert "[Dataset Structure" in system_prompt
+        assert "[File Content - compiled digest]" in system_prompt
         assert "my_dataset/" in system_prompt
-        assert "[File Content" in system_prompt
         assert "12 data rows" in system_prompt
+        assert "[Dataset Structure" not in system_prompt
 
         # …and the same request without them says nothing about them.
         p, llm, _, _ = make_planner(retriever=kb_retriever)
@@ -478,6 +478,32 @@ class TestPipelineMechanics:
         bare = llm.calls[0][0].content
         assert "[Dataset Structure" not in bare
         assert "[File Content" not in bare
+
+    def test_build_prompt_exposes_the_flat_log_sections(self, kb_retriever):
+        """The export and the GUI read one derived list, in the requested
+        order, with the issue in both stages."""
+        p, _, _, _ = make_planner(retriever=kb_retriever)
+        record = p.build_prompt(
+            system_prompt="S", user_input="Explain.", context=ISSUE_001,
+            dataset_structure="tree", file_content="digest",
+        )
+
+        titles = [item["title"] for item in record["sections"]]
+        assert titles == [
+            "[Summarization system prompt]",
+            "[Issue / Application Context]",
+            "[File Content - compiled digest]",
+            "[Retrieved BIDS Knowledge]",
+            "[Retrieval Note]",
+            "[System prompt]",
+            "[User prompt]",
+            "[Issue / Application Context]",
+            "[Summarized Evidence]",
+            "[Grounding and Provenance Rules]",
+            "[ANSWER CHECKLIST - verify, do not copy]",
+            "[Example Policy - verify, do not copy]",
+        ]
+        assert record["sections"][6]["content"] == "Explain."
 
     def test_registry_execute_raises_when_nothing_registered(self):
         # The kept-for-future abstraction never pretends to work.

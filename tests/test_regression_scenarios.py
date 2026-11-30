@@ -154,7 +154,10 @@ HED_EVENTS_ID = "kb_validationissue_e666d92075"  # suffix == events, ext .tsv
 HED_FORMAT_ID = "kb_concept_7833f9140b"          # file format: hed_version
 CITATION_RULE_ID = "kb_validationissue_d1d2e7f241"  # path == /CITATION.cff
 
-_QUARANTINE_HEADER = "[Retrieved Records — Not Applicable]"
+#: Stage A keeps rejected records inside ``[Retrieved BIDS Knowledge]`` and
+#: introduces them with this line, so the tests can still separate evidence
+#: from quarantine without a fifth section heading.
+_QUARANTINE_HEADER = "Records excluded by their own selectors:"
 _NO_DIRECT_NOTE = 'None of the records above is marked "Directly relevant"'
 _DIRECT_NOTE = "document this issue's rule or the exact constraint"
 

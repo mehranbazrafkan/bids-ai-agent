@@ -82,6 +82,7 @@ from output_gate import check as check_contract
 from output_gate import response_checks as _gate_response_checks
 from prompt_log import begin_request as begin_prompt_record
 from prompt_log import suspended as suspend_prompt_log
+from prompt_sections import sections_for_record
 from prompts import (
     BIDS_PROMPT,
     SUMMARY_PLACEHOLDER,
@@ -356,13 +357,14 @@ class Planner:
         )
         final_content = render_final_content(
             system_prompt=system_prompt,
+            context=str_context,
             summary=SUMMARY_PLACEHOLDER,
             action_unavailable=decision.intent == INTENT_FIX,
             unclear=decision.intent == INTENT_UNCLEAR,
             history=history,
             contract=contract,
         )
-        return {
+        result = {
             # Top-level fields stay what callers already read: the final
             # answer-writing prompt and the user's question.  The
             # summarization pair is additional, not a replacement.
@@ -378,6 +380,10 @@ class Planner:
             "retrieval_found": retrieval.found if retrieval else None,
             "retrieval_quality": retrieval.quality if retrieval else None,
         }
+        # The flat view is what the logs display and what the desktop app
+        # exports.  Derived here so /prompt and /prompt/log cannot disagree.
+        result["sections"] = sections_for_record(result) or []
+        return result
 
     # ------------------------------------------------------------------
     # The pipeline (LangChain orchestration; deterministic internals)
@@ -533,6 +539,7 @@ class Planner:
         state["summarization"] = summary
         state["system_content"] = render_final_content(
             system_prompt=state["system_prompt"],
+            context=state["str_context"],
             summary=summary,
             action_unavailable=state["action_unavailable"],
             unclear=state["unclear"],

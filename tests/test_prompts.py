@@ -266,8 +266,9 @@ def test_summarization_prompt_has_only_its_own_short_system_and_evidence():
     )
     assert text.startswith(SUMMARIZATION_SYSTEM_PROMPT)
     assert "[Issue / Application Context]" in text
-    assert "[Dataset Structure" in text
-    assert "[File Content" in text
+    assert "[File Content - compiled digest]" in text
+    assert "tree" in text
+    assert "[Dataset Structure" not in text
     assert "[Retrieved BIDS Knowledge]" in text
     assert "[Retrieval Note]" in text
     # The answer writer's rules are not Stage A's business.
@@ -277,21 +278,24 @@ def test_summarization_prompt_has_only_its_own_short_system_and_evidence():
     assert "[Example Policy" not in text
 
 
-def test_final_prompt_does_not_reintroduce_the_raw_evidence():
+def test_final_prompt_keeps_the_issue_but_not_the_rest_of_the_evidence():
     contract = AnswerContract(rule_id="RULE_1", field="License")
     text = render_final_content(
         system_prompt="MAIN",
+        context="CTX",
         summary="SUMMARY TEXT",
         history=[{"role": "user", "content": "earlier"}],
         contract=contract,
     )
     assert text.startswith("System: MAIN")
+    # The issue is needed in both stages: Stage A classifies it, and Stage
+    # B must explain the exact wording the user is looking at.
+    assert "[Issue / Application Context]\nCTX" in text
     assert "[Summarized Evidence]\nSUMMARY TEXT" in text
     assert "[Grounding and Provenance Rules]" in text
     assert "[Conversation History" in text
     assert "[ANSWER CHECKLIST" in text
-    # Raw Stage A sections are not re-sent to the answer writer.
-    assert "[Issue / Application Context]" not in text
+    # The rest of Stage A's raw evidence is not re-sent to the writer.
     assert "[Dataset Structure" not in text
     assert "[File Content" not in text
     assert "[Retrieved BIDS Knowledge]" not in text

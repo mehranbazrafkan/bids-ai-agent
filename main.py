@@ -9,6 +9,7 @@ Endpoints:
   PUT  /config           - update configuration (thinking, GPU/CPU, model, etc.)
   GET  /models           - list available LLM model names (+ what is local)
   POST /models/download  - download a model in the background
+  POST /models/download/cancel - stop that download, keeping fetched bytes
   GET  /models/download/status - progress of that download, in bytes
   GET  /health           - cheap liveness check (not request-logged)
   GET  /status           - what the process is doing: loading or writing
@@ -36,6 +37,7 @@ import model_downloads
 from agent import Agent
 from config import CONFIG, save_config
 import prompt_log
+from prompt_sections import sections_for_record
 
 # ---------------------------------------------------------------------------
 # Logging — keep only our own messages
@@ -310,6 +312,10 @@ def predict():
         # with the record (the app's "Show full data"), not with the
         # line under the message.
         record["model_load_seconds"] = model_load_seconds
+        # The flat view is what "Show full data" renders and what the export
+        # writes.  It is derived from the two recorded stage prompts, so it
+        # cannot drift from the text the model actually saw.
+        record["sections"] = sections_for_record(record) or []
     else:
         record = {}
     return jsonify({
@@ -905,6 +911,17 @@ def download_model():
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
     return jsonify(state)
+
+
+@app.route("/models/download/cancel", methods=["POST"])
+def cancel_download():
+    """Ask the current download to stop; answer with its new status.
+
+    The worker aborts at the next chunk, so this returns ``cancelling``
+    first and the client's normal poll sees ``cancelled`` when it has
+    unwound.  Bytes already fetched stay in the cache for a later resume.
+    """
+    return jsonify(model_downloads.cancel())
 
 
 @app.route("/models/download/status", methods=["GET"])

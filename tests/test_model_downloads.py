@@ -26,6 +26,7 @@ def _clean_state(monkeypatch, tmp_path):
     })
     monkeypatch.setattr(model_downloads, "_THREAD", None)
     monkeypatch.setattr(model_downloads, "cache_dir", lambda: tmp_path / "hub")
+    model_downloads._CANCEL.clear()
 
 
 def _make_model(tmp_path, name="Qwen/Qwen3-1.7B", *, revision="abc123",
@@ -174,3 +175,93 @@ class TestStart:
             if model_downloads.status()["status"] != "downloading":
                 break
             time.sleep(0.02)
+
+
+# ---------------------------------------------------------------------------
+# Cancelling the fetch
+# ---------------------------------------------------------------------------
+
+def _wait_for_state(state, timeout=3.0):
+    """Poll the module until *state* is reached, or fail the test."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        current = model_downloads.status()["status"]
+        if current == state:
+            return model_downloads.status()
+        time.sleep(0.02)
+    raise AssertionError(
+        f"download stayed in {model_downloads.status()['status']!r}, "
+        f"expected {state!r}"
+    )
+
+
+class TestCancel:
+    def test_cancel_stops_the_fetch_and_keeps_the_bytes(self, tmp_path,
+                                                       monkeypatch):
+        root = tmp_path / "hub"
+        blobs = root / "models--Qwen--Qwen3-1.7B" / "blobs"
+        blobs.mkdir(parents=True)
+        (blobs / "already").write_bytes(b"z" * 32)
+        monkeypatch.setattr(model_downloads, "total_bytes", lambda name: 100)
+
+        def slow_fetch(name):
+            while True:
+                if model_downloads._CANCEL.is_set():
+                    raise model_downloads.DownloadCancelled
+                time.sleep(0.02)
+
+        monkeypatch.setattr(model_downloads, "snapshot_download", slow_fetch)
+        model_downloads.start("Qwen/Qwen3-1.7B")
+        _wait_for_state("downloading")
+
+        cancelled = model_downloads.cancel()
+        assert cancelled["status"] == "cancelling"
+        final = _wait_for_state("cancelled")
+        assert "cancelled" in final["error"].lower()
+        assert final["downloaded_bytes"] == 32
+
+    def test_cancel_before_the_fetch_starts_still_cancels(
+            self, tmp_path, monkeypatch):
+        def slow_total(name):
+            time.sleep(0.1)
+            return 100
+
+        def must_not_fetch(name):
+            raise AssertionError("cancelled before the fetch started")
+
+        monkeypatch.setattr(model_downloads, "total_bytes", slow_total)
+        monkeypatch.setattr(model_downloads, "snapshot_download", must_not_fetch)
+        model_downloads.start("Qwen/Qwen3-1.7B")
+        assert model_downloads.cancel()["status"] == "cancelling"
+        assert _wait_for_state("cancelled")["status"] == "cancelled"
+
+    def test_cancelling_an_idle_or_finished_job_is_a_no_op(self):
+        assert model_downloads.cancel()["status"] == "idle"
+        model_downloads._publish(name="x", status="done")
+        assert model_downloads.cancel()["status"] == "done"
+
+    def test_a_new_start_clears_the_previous_cancel(self, tmp_path,
+                                                    monkeypatch):
+        root = tmp_path / "hub"
+
+        def slow_fetch(name):
+            while not model_downloads._CANCEL.is_set():
+                time.sleep(0.02)
+            raise model_downloads.DownloadCancelled
+
+        monkeypatch.setattr(model_downloads, "total_bytes", lambda name: 10)
+        monkeypatch.setattr(model_downloads, "snapshot_download", slow_fetch)
+        model_downloads.start("Qwen/Qwen3-1.7B")
+        _wait_for_state("downloading")
+        model_downloads.cancel()
+        _wait_for_state("cancelled")
+
+        def finish(name):
+            blobs = root / "models--Qwen--Qwen3-1.7B" / "blobs"
+            blobs.mkdir(parents=True, exist_ok=True)
+            (blobs / "bbbb").write_bytes(b"z" * 10)
+
+        monkeypatch.setattr(model_downloads, "snapshot_download", finish)
+        state = model_downloads.start("Qwen/Qwen3-1.7B")
+        assert state["status"] == "downloading"
+        assert _wait_for_state("done")["status"] == "done"

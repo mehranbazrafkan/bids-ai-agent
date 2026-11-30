@@ -302,6 +302,50 @@ def file_content_section(file_content: Optional[str]) -> Optional[str]:
     )
 
 
+def file_evidence_section(
+    dataset_structure: Optional[str],
+    file_content: Optional[str],
+) -> Optional[str]:
+    """The Stage A file block: the digest and, when supplied, the tree.
+
+    The two evidence switches are independent, but both answer the same
+    question - "what is around this finding?" - so the summarizer sees one
+    ``[File Content]`` section.  Keeping the tree here is what makes the
+    dataset-structure switch meaningful without adding a section the final
+    answer writer could mistake for a separate evidence type.
+    """
+    if not dataset_structure and not file_content:
+        return None
+    lines = ["[File Content - compiled digest]"]
+    if file_content:
+        lines.append(
+            "What is in the file the finding is about, compiled "
+            "rather than copied whole."
+        )
+        lines.append(str(file_content))
+    if dataset_structure:
+        if file_content:
+            lines.append("")
+        lines.append(
+            "How the dataset around this finding is laid out. A summary: "
+            "folders and files that are not drawn are still there."
+        )
+        lines.append(str(dataset_structure))
+    return "\n".join(lines)
+
+
+def quarantine_text(retrieval: Optional[Any]) -> Optional[str]:
+    """The non-applicable records, without their own section heading.
+
+    Stage A keeps them inside ``[Retrieved BIDS Knowledge]``: they are
+    evidence about why a record was discarded, not a fifth evidence
+    section.  The legacy renderer still uses :func:`quarantine_section`.
+    """
+    if retrieval is None or not retrieval.found or not retrieval.rejection_text:
+        return None
+    return f"{retrieval.rejection_text}\n{REJECTION_INSTRUCTION}"
+
+
 def retrieved_knowledge_section(retrieval: Optional[Any]) -> str:
     """The retrieved records, evidence counts and explicit miss state.
 
@@ -389,23 +433,25 @@ def render_summarization_content(
     """
     parts: List[str] = [SUMMARIZATION_SYSTEM_PROMPT]
     parts.append(issue_section(context))
-    dataset = dataset_structure_section(dataset_structure)
-    if dataset:
-        parts.append(dataset)
-    file_part = file_content_section(file_content)
+    file_part = file_evidence_section(dataset_structure, file_content)
     if file_part:
         parts.append(file_part)
-    parts.append(retrieved_knowledge_section(retrieval))
+    knowledge = retrieved_knowledge_section(retrieval)
+    quarantine = quarantine_text(retrieval)
+    if quarantine:
+        knowledge += (
+            "\n\nRecords excluded by their own selectors:\n"
+            f"{quarantine}"
+        )
+    parts.append(knowledge)
     if retrieval is not None and getattr(retrieval, "found", False):
         parts.append(retrieval_note(retrieval))
-    quarantine = quarantine_section(retrieval)
-    if quarantine:
-        parts.append(quarantine)
     return "\n\n".join(parts)
 
 
 def render_final_content(
     system_prompt: str,
+    context: str,
     summary: str,
     action_unavailable: bool = False,
     unclear: bool = False,
@@ -414,10 +460,11 @@ def render_final_content(
 ) -> str:
     """Assemble Stage B — the final answer writer's system content.
 
-    It receives the main system prompt, the summarizer's output, the
-    grounding/provenance rules and the answer checklist.  The raw issue,
-    file digest, retrieved records and retrieval note are *not* included:
-    they belong to Stage A.
+    It receives the main system prompt, the issue context, the summarizer's
+    output, the grounding/provenance rules and the answer checklist.  The
+    issue must be present in both stages: Stage A classifies it, and Stage B
+    needs its exact wording to explain it.  The raw file digest, retrieved
+    records and retrieval note are *not* included: they belong to Stage A.
     """
     parts: List[str] = [f"System: {system_prompt}"]
 
@@ -426,6 +473,8 @@ def render_final_content(
 
     if unclear:
         parts.append(INTENT_UNCERTAIN_SECTION)
+
+    parts.append(issue_section(context))
 
     parts.append(
         "[Summarized Evidence]\n"
