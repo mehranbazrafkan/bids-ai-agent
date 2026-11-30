@@ -662,6 +662,109 @@ def update_config():
 def list_models():
     """Return the list of available LLM model names that can be used."""
     models = [
+        # ============ Pre-quantized 4-bit (recommended) ============ #
+        # These repositories already contain 4-bit bitsandbytes weights.
+        # The agent reads their own quantization_config and deliberately
+        # does not apply a second one, so choosing one here is what makes
+        # the memory saving real rather than nominal.
+        {
+            "name": "unsloth/Qwen3-1.7B-unsloth-bnb-4bit",
+            "label": "Qwen3-1.7B — 4-bit (recommended)",
+            "description": (
+                "Qwen3 1.7B — pre-quantized to 4-bit with bitsandbytes. "
+                "The recommended default for a 4 GB GPU: it loads at about "
+                "1.3 GB instead of 3.4 GB."
+            ),
+            "size": "1.7B",
+            "vram_gb": "~1.3 GB (4-bit weights)",
+        },
+        {
+            "name": "unsloth/Qwen3-0.6B-unsloth-bnb-4bit",
+            "label": "Qwen3-0.6B — 4-bit",
+            "description": (
+                "Qwen3 0.6B — pre-quantized to 4-bit. Smallest Qwen3 option "
+                "for very little free VRAM."
+            ),
+            "size": "0.6B",
+            "vram_gb": "~0.7 GB (4-bit weights)",
+        },
+        {
+            "name": "unsloth/gemma-3-270m-it-unsloth-bnb-4bit",
+            "label": "Gemma 3 270M — 4-bit",
+            "description": (
+                "Gemma 3 270M instruction-tuned — pre-quantized to 4-bit. "
+                "The fastest option."
+            ),
+            "size": "270M",
+            "vram_gb": "~0.3 GB (4-bit weights)",
+        },
+        {
+            "name": "unsloth/gemma-3-1b-it-unsloth-bnb-4bit",
+            "label": "Gemma 3 1B — 4-bit",
+            "description": (
+                "Gemma 3 1B instruction-tuned — pre-quantized to 4-bit."
+            ),
+            "size": "1B",
+            "vram_gb": "~0.8 GB (4-bit weights)",
+        },
+        {
+            "name": "unsloth/Qwen2.5-1.5B-Instruct-unsloth-bnb-4bit",
+            "label": "Qwen2.5-1.5B Instruct — 4-bit",
+            "description": (
+                "Qwen2.5 1.5B instruction-tuned — pre-quantized to 4-bit."
+            ),
+            "size": "1.5B",
+            "vram_gb": "~1.1 GB (4-bit weights)",
+        },
+        {
+            "name": "unsloth/Qwen2-1.5B-Instruct-bnb-4bit",
+            "label": "Qwen2-1.5B Instruct — 4-bit",
+            "description": (
+                "Qwen2 1.5B instruction-tuned — pre-quantized to 4-bit."
+            ),
+            "size": "1.5B",
+            "vram_gb": "~1.1 GB (4-bit weights)",
+        },
+        {
+            "name": "unsloth/Qwen3-4B-unsloth-bnb-4bit",
+            "label": "Qwen3-4B — 4-bit",
+            "description": (
+                "Qwen3 4B — pre-quantized to 4-bit. More capable than the "
+                "1.7B, with a larger memory footprint."
+            ),
+            "size": "4B",
+            "vram_gb": "~2.5 GB (4-bit weights)",
+        },
+        {
+            "name": "unsloth/gemma-3-4b-it-unsloth-bnb-4bit",
+            "label": "Gemma 3 4B — 4-bit",
+            "description": (
+                "Gemma 3 4B instruction-tuned — pre-quantized to 4-bit."
+            ),
+            "size": "4B",
+            "vram_gb": "~2.7 GB (4-bit weights)",
+        },
+        {
+            "name": "unsloth/Qwen3-8B-unsloth-bnb-4bit",
+            "label": "Qwen3-8B — 4-bit",
+            "description": (
+                "Qwen3 8B — pre-quantized to 4-bit. Needs a larger GPU "
+                "than the 1.7B."
+            ),
+            "size": "8B",
+            "vram_gb": "~5 GB (4-bit weights)",
+        },
+        {
+            "name": "unsloth/Qwen3-14B-unsloth-bnb-4bit",
+            "label": "Qwen3-14B — 4-bit",
+            "description": (
+                "Qwen3 14B — pre-quantized to 4-bit. The largest Qwen3 "
+                "option offered pre-quantized."
+            ),
+            "size": "14B",
+            "vram_gb": "~9 GB (4-bit weights)",
+        },
+
         # ==================== My Models ==================== #
         {
             "name": "MehranBazrafkan/gemma-3-270m-it-bids-finetuned",
@@ -673,10 +776,15 @@ def list_models():
             "name": "MehranBazrafkan/qwen3-1.7B-bids-finetuned",
             "description": "Qwen3 1.7B — BIDS-finetuned version",
             "size": "1.7B",
-            "vram_gb": "~3.4 GB (fp16) / ~0.9 GB (4-bit)",
+            "vram_gb": "~3.4 GB (fp16)",
         },
 
-        # ==================== Other Models ==================== #
+        # ==================== Other Models (full precision) ============ #
+        # Full-precision alternatives. Several have a 4-bit equivalent in the
+        # first group; the rest have no bitsandbytes checkpoint that this
+        # backend can use. The compressed-tensors w4a16 checkpoints are
+        # deliberately not listed: transformers decompresses them to BF16 on
+        # first use with this backend.
         {
             "name": "google/gemma-3-270m-it",
             "description": "Gemma 3 270M — very small, fastest option",
@@ -693,47 +801,43 @@ def list_models():
             "name": "Qwen/Qwen2.5-1.5B-Instruct",
             "description": "Qwen2.5-1.5B-Instruct — balanced option for general use",
             "size": "1.5B",
-            "vram_gb": "~3 GB (fp16) / ~0.75 GB (4-bit)",
+            "vram_gb": "~3 GB (fp16)",
         },
         {
             "name": "Qwen/Qwen2.5-Coder-1.5B",
             "description": "Qwen2.5-Coder-1.5B — balanced option for general use",
             "size": "1.5B",
-            "vram_gb": "~3 GB (fp16) / ~0.75 GB (4-bit)",
+            "vram_gb": "~3 GB (fp16)",
         },
         {
             "name": "nvidia/OpenReasoning-Nemotron-1.5B",
             "description": "OpenReasoning Nemotron 1.5B — reasoning-focused model",
             "size": "1.5B",
-            "vram_gb": "~3 GB (fp16) / ~0.75 GB (4-bit)",
+            "vram_gb": "~3 GB (fp16)",
         },
         {
             "name": "Qwen/Qwen2-1.5B-Instruct",
             "description": "Qwen2-1.5B-Instruct — general-purpose instruction model",
             "size": "1.5B",
-            "vram_gb": "~3 GB (fp16) / ~0.75 GB (4-bit)",
+            "vram_gb": "~3 GB (fp16)",
         },
         {
             "name": "stabilityai/stablelm-2-1_6b-chat",
             "description": "StableLM-2 1.6B — chat model for general use",
             "size": "1.6B",
-            "vram_gb": "~3 GB (fp16) / ~0.75 GB (4-bit)",
+            "vram_gb": "~3 GB (fp16)",
         },
-        # Pre-quantized compressed-tensors checkpoints are deliberately not
-        # offered here: transformers decompresses them to BF16 on first use,
-        # so they do not give the advertised VRAM saving with this backend.
-        # Use the base model with the app's own 4-bit bitsandbytes option.
         {
             "name": "Qwen/Qwen3-1.7B",
-            "description": "Qwen3 1.7B — small, fast, good for most tasks",
+            "description": "Qwen3 1.7B — full-precision checkpoint",
             "size": "1.7B",
-            "vram_gb": "~3.4 GB (fp16) / ~0.9 GB (4-bit)",
+            "vram_gb": "~3.4 GB (fp16)",
         },
         {
             "name": "Qwen/Qwen3-4B",
-            "description": "Qwen3 4B — larger, more capable, needs more VRAM",
+            "description": "Qwen3 4B — full-precision checkpoint",
             "size": "4B",
-            "vram_gb": "~8 GB (fp16) / ~2.1 GB (4-bit)",
+            "vram_gb": "~8 GB (fp16)",
         },
         {
             "name": "google/gemma-3-4b-it",
@@ -743,15 +847,15 @@ def list_models():
         },
         {
             "name": "Qwen/Qwen3-8B",
-            "description": "Qwen3 8B — capable general-purpose instruction model",
+            "description": "Qwen3 8B — full-precision checkpoint",
             "size": "8B",
-            "vram_gb": "~16 GB (fp16) / ~4.5 GB (4-bit)",
+            "vram_gb": "~16 GB (fp16)",
         },
         {
             "name": "Qwen/Qwen3-14B",
-            "description": "Qwen3 14B — larger general-purpose reasoning model",
+            "description": "Qwen3 14B — full-precision checkpoint",
             "size": "14B",
-            "vram_gb": "~28 GB (fp16) / ~8 GB (4-bit)",
+            "vram_gb": "~28 GB (fp16)",
         },
         {
             "name": "Qwen/Qwen3.8-27B",

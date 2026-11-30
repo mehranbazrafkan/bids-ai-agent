@@ -39,13 +39,54 @@ class LLM:
 
         self._tokenizer = None
         self._model = None
+        # The checkpoint's own quantization block, read once from its config.
+        # A pre-quantized repository must not be quantized a second time: its
+        # config already turns on bitsandbytes, and passing another
+        # BitsAndBytesConfig makes transformers ignore one of the two.
+        self._checkpoint_quant: Optional[Dict[str, Any]] = None
+        self._checkpoint_quant_checked = False
 
     # ------------------------------------------------------------------
     # Lazy loading — model is loaded on first use and stays in VRAM
     # ------------------------------------------------------------------
 
+    def _checkpoint_quantization(self) -> Optional[Dict[str, Any]]:
+        """The model's published ``quantization_config``, if it has one.
+
+        Pre-quantized checkpoints (for example the ``unsloth`` bitsandbytes
+        4-bit repositories) carry the quantization settings in their own
+        ``config.json``. Those are the settings that match the stored
+        weights, so they win over the app's legacy ``quantization`` field.
+        """
+        if self._checkpoint_quant_checked:
+            return self._checkpoint_quant
+        self._checkpoint_quant_checked = True
+        if not self.model_name or "/" not in self.model_name:
+            return None
+        try:
+            config = AutoConfig.from_pretrained(self.model_name)
+        except Exception:
+            # A local path, an offline cache miss, or a model without a
+            # config should be reported by the loader itself, not here.
+            return None
+
+        quant = getattr(config, "quantization_config", None)
+        if hasattr(quant, "to_dict"):
+            quant = quant.to_dict()
+        if isinstance(quant, dict):
+            self._checkpoint_quant = dict(quant)
+        return self._checkpoint_quant
+
     def _effective_quantization(self) -> str:
-        """Normalise ``quantization``/legacy ``load_in_4bit`` to one choice."""
+        """Normalise ``quantization``/legacy ``load_in_4bit`` to one choice.
+
+        A checkpoint that already carries quantization settings is loaded by
+        its own configuration. Returning ``"none"`` here means "do not add a
+        second BitsAndBytesConfig"; it does not mean the weights are full
+        precision.
+        """
+        if self._checkpoint_quantization() is not None:
+            return "none"
         quant = str(self._quantization or "none").strip().lower()
         if quant not in ("none", "4bit", "8bit"):
             print(
@@ -67,25 +108,21 @@ class LLM:
         real fix either: compressed-tensors decompresses the model to BF16
         on the first forward pass, which throws away the 4-bit memory saving
         this app needs on a small GPU. Say so up front, with the choice that
-        does work: the base checkpoint with the app's own 4-bit path.
+        does work: a pre-quantized bitsandbytes checkpoint.
         """
-        if not self.model_name or "/" not in self.model_name:
-            return None
-        try:
-            config = AutoConfig.from_pretrained(self.model_name)
-        except Exception:
-            # A local path, an offline cache miss, or a model without a
-            # config should be reported by the loader itself, not here.
-            return None
-
-        quant = getattr(config, "quantization_config", None)
+        quant = self._checkpoint_quantization()
         if quant is None:
             return None
-        if hasattr(quant, "to_dict"):
-            quant = quant.to_dict()
-        if not isinstance(quant, dict):
-            return None
-        if quant.get("quant_method") != "compressed-tensors":
+        method = str(quant.get("quant_method") or "").lower()
+        if method == "bitsandbytes" and not HAS_BNB:
+            return (
+                f"{self.model_name} is a pre-quantized bitsandbytes "
+                "checkpoint, but bitsandbytes is not installed in the AI "
+                "agent's Python environment. Install the agent's requirements "
+                "(pip install -r requirements.txt) or choose a full-precision "
+                "model listed under Other Models."
+            )
+        if method != "compressed-tensors":
             return None
 
         groups = quant.get("config_groups") or {}
@@ -100,9 +137,9 @@ class LLM:
                 f"{self.model_name} is a pre-quantized compressed-tensors "
                 "checkpoint. The transformers backend cannot load this "
                 "asymmetric packed format, and it would decompress to BF16 "
-                "on first use, losing the 4-bit memory saving. Choose the "
-                "base model (for example Qwen/Qwen3-1.7B) and set "
-                "Quantization to 4-bit instead."
+                "on first use, losing the 4-bit memory saving. Choose a "
+                "pre-quantized bitsandbytes model such as "
+                "unsloth/Qwen3-1.7B-unsloth-bnb-4bit instead."
             )
         return None
 
@@ -118,8 +155,12 @@ class LLM:
         entirely and gives a normal CUDA out-of-memory error if it truly does
         not fit.
         """
-        if (
+        quantized = (
             quant in ("4bit", "8bit")
+            or self._checkpoint_quantization() is not None
+        )
+        if (
+            quantized
             and self._device_map == "auto"
             and torch.cuda.is_available()
             and torch.cuda.device_count() == 1
@@ -158,6 +199,7 @@ class LLM:
         if unsupported:
             raise RuntimeError(unsupported)
 
+        checkpoint_quant = self._checkpoint_quantization()
         quant = self._effective_quantization()
         # transformers 4.56+ renamed the ``from_pretrained`` keyword from
         # ``torch_dtype`` to ``dtype``. The config/API field keeps the old
@@ -169,8 +211,16 @@ class LLM:
 
         # Quantization: "none" keeps the checkpoint exactly as published. The
         # legacy ``load_in_4bit`` flag still means 4-bit when nothing else
-        # has chosen, so an old config.json behaves as it always did.
-        if quant in ("4bit", "8bit"):
+        # has chosen, so an old config.json behaves as it always did. A
+        # pre-quantized checkpoint keeps its own settings; adding a second
+        # BitsAndBytesConfig on top of those would not match its weights.
+        if checkpoint_quant is not None:
+            method = str(checkpoint_quant.get("quant_method") or "unknown")
+            print(
+                f"[LLM] using the checkpoint's own {method} quantization "
+                "(no second quantization applied)."
+            )
+        elif quant in ("4bit", "8bit"):
             if HAS_BNB:
                 kwargs: Dict[str, Any] = dict(
                     load_in_4bit=(quant == "4bit"),

@@ -966,6 +966,28 @@ class TestModels:
         names = [m["name"] for m in resp.get_json()["models"]]
         assert any("Qwen" in n for n in names)
 
+    def test_the_recommended_4bit_qwen_is_first(self, client):
+        models = client.get("/models").get_json()["models"]
+        first = models[0]
+        assert first["name"] == "unsloth/Qwen3-1.7B-unsloth-bnb-4bit"
+        assert "4-bit" in first["label"]
+        assert "recommended" in first["label"].lower()
+
+    def test_other_models_have_4bit_equivalents(self, client):
+        models = client.get("/models").get_json()["models"]
+        quantized = {
+            m["name"]: m for m in models if "4bit" in m["name"].lower()
+        }
+        for old in (
+            "unsloth/Qwen3-4B-unsloth-bnb-4bit",
+            "unsloth/Qwen3-8B-unsloth-bnb-4bit",
+            "unsloth/Qwen3-14B-unsloth-bnb-4bit",
+            "unsloth/gemma-3-1b-it-unsloth-bnb-4bit",
+            "unsloth/Qwen2.5-1.5B-Instruct-unsloth-bnb-4bit",
+        ):
+            assert old in quantized, f"{old} is missing from the catalogue"
+            assert "4-bit" in quantized[old]["label"]
+
     def test_models_report_what_is_local(self, client):
         """The desktop app flags ready-to-use models from this field:
         a plain directory listing, no model and no network."""

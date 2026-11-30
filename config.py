@@ -54,9 +54,11 @@ class LLMConfig:
     # model_name = "google/gemma-3-270m-it"
     # model_name = "google/gemma-3-4b-it" # Is not downloaded (8GB)
     # model_name = "Qwen/Qwen3-4B" # Is not downloaded (8GB)
-    model_name: str = "Qwen/Qwen3-1.7B"
-    # model_name: str = "RedHatAI/Qwen3-1.7B-quantized.w4a16"
-    # model_name: str = "RedHatAI/Qwen3-1.7B-quantized.w4a16"
+    # Pre-quantized 4-bit default: about 1.3 GB of weights instead of the
+    # base checkpoint's 3.4 GB, which is what makes a 4 GB GPU usable. The
+    # model's own quantization_config is used; no second quantization is
+    # applied.
+    model_name: str = "unsloth/Qwen3-1.7B-unsloth-bnb-4bit"
     # 512 was chosen over the old 250 because structured explanations
     # (problem / cause / impact / manual fix / example / uncertainty) plus
     # action-unavailable disclosures routinely exceed 250 tokens, and when
@@ -78,8 +80,9 @@ class LLMConfig:
     torch_dtype: str = "auto"
     device_map: str = "auto"
     enable_thinking: bool = False
-    # 4-bit quantization (requires bitsandbytes: pip install bitsandbytes).
-    # Reduces VRAM from ~3.4 GB to ~0.9 GB for 1.7B, or ~2.1 GB for 4B.
+    # Runtime 4-bit quantization (requires bitsandbytes). This is for
+    # unquantized checkpoints; the recommended default is already a
+    # pre-quantized repository and uses its own quantization_config.
     load_in_4bit: bool = False
     # How the weights are stored when the model is loaded:
     #   "none"  - no quantization: the checkpoint's own dtype (bfloat16,

@@ -86,6 +86,84 @@ def test_asymmetric_packed_compressed_tensors_checkpoint_is_rejected(monkeypatch
         llm._ensure_loaded()
 
 
+def test_prequantized_bitsandbytes_checkpoint_does_not_quantize_twice(
+    monkeypatch,
+):
+    """The stored weights decide the precision, not a stale UI setting."""
+    import llm_client
+
+    class FakeConfig:
+        quantization_config = {
+            "quant_method": "bitsandbytes",
+            "load_in_4bit": True,
+            "bnb_4bit_quant_type": "nf4",
+        }
+
+    class FakeAutoConfig:
+        @staticmethod
+        def from_pretrained(*args, **kwargs):
+            return FakeConfig()
+
+    class FakeTokenizer:
+        @staticmethod
+        def from_pretrained(*args, **kwargs):
+            return object()
+
+    class FakeModel:
+        last = None
+
+        @staticmethod
+        def from_pretrained(*args, **kwargs):
+            FakeModel.last = dict(kwargs)
+            return object()
+
+    def no_second_config(**kwargs):                 # pragma: no cover
+        raise AssertionError("a second BitsAndBytesConfig was created")
+
+    monkeypatch.setattr(llm_client, "AutoConfig", FakeAutoConfig)
+    monkeypatch.setattr(llm_client, "AutoTokenizer", FakeTokenizer)
+    monkeypatch.setattr(llm_client, "AutoModelForCausalLM", FakeModel)
+    monkeypatch.setattr(llm_client, "HAS_BNB", True)
+    monkeypatch.setattr(
+        llm_client, "BitsAndBytesConfig", no_second_config, raising=False,
+    )
+    monkeypatch.setattr(llm_client.torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(llm_client.torch.cuda, "device_count", lambda: 1)
+    monkeypatch.setattr(
+        llm_client.model_manager, "get", lambda key, loader: loader(),
+    )
+
+    llm = LLM(LLMConfig(
+        model_name="org/model", quantization="4bit", device_map="auto",
+    ))
+    llm._ensure_loaded()
+
+    assert llm._effective_quantization() == "none"
+    assert FakeModel.last["device_map"] == {"": 0}
+    assert "quantization_config" not in FakeModel.last
+
+
+def test_prequantized_bitsandbytes_checkpoint_needs_bitsandbytes(monkeypatch):
+    import llm_client
+
+    class FakeConfig:
+        quantization_config = {"quant_method": "bitsandbytes"}
+
+    class FakeAutoConfig:
+        @staticmethod
+        def from_pretrained(*args, **kwargs):
+            return FakeConfig()
+
+    monkeypatch.setattr(llm_client, "AutoConfig", FakeAutoConfig)
+    monkeypatch.setattr(llm_client, "HAS_BNB", False)
+
+    llm = LLM(LLMConfig(
+        model_name="org/model", quantization="none", device_map="auto",
+    ))
+    with pytest.raises(RuntimeError, match="bitsandbytes is not installed"):
+        llm._ensure_loaded()
+
+
 def test_ensure_loaded_asks_the_manager_for_the_quantized_key(monkeypatch):
     import llm_client
 

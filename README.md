@@ -151,26 +151,39 @@ Flask, not FastAPI.
 
 Settings saved through `PUT /config` are written to `config.json` in the
 server's working directory (or `$BIDS_AGENT_CONFIG_FILE`) and loaded again
-on the next start; the file is git-ignored. `"quantization": "none"` means
-the checkpoint's own dtype — bfloat16 (16-bit) for Qwen3-1.7B — not
-float32. The optional `"prompt"` section holds the desktop app's system
-prompt override and the independent `include_dataset_structure` and
-`include_file_content` switches; an empty `system_prompt` keeps the built-in
-instructions in `system_prompt.py`.
+on the next start; the file is git-ignored. The default model is
+`unsloth/Qwen3-1.7B-unsloth-bnb-4bit`, a checkpoint that already contains
+4-bit bitsandbytes weights (about 1.3 GB instead of 3.4 GB). Its own
+`quantization_config` is used and no second quantization is applied.
+`"quantization": "none"` therefore means "use the checkpoint as
+published" — bf16 (16-bit) for the unquantized Qwen3-1.7B, 4-bit for the
+pre-quantized repository — not float32. The optional `"prompt"` section
+holds the desktop app's system prompt override and the independent
+`include_dataset_structure` and `include_file_content` switches; an empty
+`system_prompt` keeps the built-in instructions in `system_prompt.py`.
+
+The desktop app no longer has a separate Memory dropdown. Its `/models`
+catalogue lists pre-quantized 4-bit checkpoints directly, first
+`Qwen3-1.7B — 4-bit (recommended)` and then the other available 4-bit
+variants. Picking one of those is what selects the precision; the app
+sends `"quantization": "none"` so a value stored by an older build cannot
+quantize the checkpoint twice. The API still accepts `"4bit"` and
+`"8bit"` for unquantized checkpoints, for scripts that need runtime
+quantization.
 
 On a 4 GB GPU, Qwen3-1.7B's bf16 weights alone are about 3.4 GB. Windows,
 the desktop, and the CUDA context leave less than 4 GB free, so
 `device_map="auto"` offloads some layers to CPU and accelerate logs
 `Some parameters are on the meta device because they were offloaded to
 the cpu`. That is expected CPU offload, not a failed load; generation is
-slower because those layers run on the CPU. Use
-`"quantization": "4bit"` (about 0.9 GB of weights) if the whole model must
+slower because those layers run on the CPU. Choose the pre-quantized
+4-bit Qwen3-1.7B entry (about 1.3 GB of weights) if the whole model must
 stay on the GPU. Setting `"embedding_device": "cpu"` also reserves VRAM
 for the LLM.
 
-For a 4-bit/8-bit model on a single GPU, the loader replaces
-`device_map="auto"` with an explicit GPU-only map (`{"": 0}`) and enables
-double quantization. This avoids accelerate's CPU-offload path, which is
+For a pre-quantized or runtime 4-bit/8-bit model on a single GPU, the
+loader replaces `device_map="auto"` with an explicit GPU-only map
+(`{"": 0}`). This avoids accelerate's CPU-offload path, which is
 currently broken with bitsandbytes quantized weights (`Tensor.item()
 cannot be called on meta tensors`). If the quantized model still does not
 fit, the result is a normal CUDA out-of-memory error; free VRAM with
@@ -401,7 +414,7 @@ print("Intent mode:", config["intent"]["mode"])
 ```json
 {
   "llm": {
-    "model_name": "Qwen/Qwen3-1.7B",
+    "model_name": "unsloth/Qwen3-1.7B-unsloth-bnb-4bit",
     "max_new_tokens": 512,
     "temperature": 0.2,
     "top_p": 0.95,
@@ -479,7 +492,7 @@ the next `/predict` loads the selected variant.
 | `repetition_penalty` | float | Penalty for repetition (>1.0) |
 | `enable_thinking` | bool | Enable thinking/reasoning mode |
 | `load_in_4bit` | bool | Legacy spelling; kept in step with `quantization` |
-| `quantization` | string | `"none"` (checkpoint dtype, bf16 = 16-bit), `"4bit"`, or `"8bit"` |
+| `quantization` | string | `"none"` (checkpoint as published), `"4bit"`, or `"8bit"`; a pre-quantized checkpoint keeps its own settings and ignores this |
 | `device_map` | string | Device mapping (`"auto"`, `"cpu"`, `"cuda"`) |
 | `torch_dtype` | string | Torch dtype (`"auto"`, `"float16"`, `"bfloat16"`) |
 | `knowledge_base_dir` | string | Path to knowledge base directory (only `knowledge_base.jsonl` is read) |
@@ -542,7 +555,7 @@ curl http://localhost:8000/models
 ```json
 {
   "models": [
-    {"name": "Qwen/Qwen3-1.7B", "description": "Qwen3 1.7B — small, fast, good for most tasks", "size": "1.7B", "vram_gb": "~3.4 GB (fp16) / ~0.9 GB (4-bit)", "downloaded": true}
+    {"name": "unsloth/Qwen3-1.7B-unsloth-bnb-4bit", "label": "Qwen3-1.7B — 4-bit (recommended)", "description": "Qwen3 1.7B — pre-quantized to 4-bit with bitsandbytes. The recommended default for a 4 GB GPU: it loads at about 1.3 GB instead of 3.4 GB.", "size": "1.7B", "vram_gb": "~1.3 GB (4-bit weights)", "downloaded": true}
   ],
   "models_dir": "C:/Users/<user>/AppData/Local/bidsmgr/bidsmgr/models"
 }

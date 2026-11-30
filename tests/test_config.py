@@ -11,7 +11,7 @@ from config import AgentConfig, RetrievalConfig, load_config, save_config
 
 def test_defaults():
     cfg = load_config(config_file="__no_such_config__.json")  # force defaults
-    assert cfg.llm.model_name == "Qwen/Qwen3-1.7B"
+    assert cfg.llm.model_name == "unsloth/Qwen3-1.7B-unsloth-bnb-4bit"
     assert cfg.llm.max_new_tokens == 512
     assert cfg.retrieval.knowledge_base_dir == "./knowledge-base"
     assert cfg.retrieval.min_best_score == 3.0
@@ -83,7 +83,7 @@ def test_env_overrides_file_and_defaults(tmp_path, monkeypatch):
     assert cfg.llm.max_new_tokens == 900       # env beats file
     assert cfg.retrieval.knowledge_base_dir == "./my-kb"
     assert cfg.llm.enable_thinking is False
-    assert cfg.llm.model_name == "Qwen/Qwen3-1.7B"  # unaffected default
+    assert cfg.llm.model_name == "unsloth/Qwen3-1.7B-unsloth-bnb-4bit"
 
 
 def test_unknown_keys_ignored(tmp_path):
@@ -95,7 +95,7 @@ def test_unknown_keys_ignored(tmp_path):
 
 def test_missing_config_file_falls_back_to_defaults(tmp_path):
     cfg = load_config(config_file=tmp_path / "nope.json")
-    assert cfg.llm.model_name == "Qwen/Qwen3-1.7B"
+    assert cfg.llm.model_name == "unsloth/Qwen3-1.7B-unsloth-bnb-4bit"
 
 
 def test_module_singleton_is_agent_config():
