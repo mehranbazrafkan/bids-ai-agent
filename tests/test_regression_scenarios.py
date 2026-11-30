@@ -17,9 +17,7 @@ selector evaluation), the retrieval assessment stage, and prompt assembly.
 These tests pin that structure **without a model**: quarantined records appear
 only in the "Not Applicable" section with reasons, relevance labels and the
 retrieval note steer direct/background/miss, real misses are declared, and the
-deterministic response checks flag execution claims without rewriting. What
-the generated *text* says is covered by the slow suite
-(``test_llm_regression.py``).
+deterministic response checks flag execution claims without rewriting.
 """
 
 import json
@@ -30,6 +28,7 @@ from langchain_core.messages import AIMessage
 
 from config import RetrievalConfig
 from planner import Planner, _response_checks
+from prompts import SUMMARIZATION_SYSTEM_PROMPT
 from retriever import Retriever
 
 KB_DIR = os.path.join(
@@ -171,10 +170,11 @@ def kb():
 
 
 class SpyLLM:
-    """Records every prompt; returns a canned response.
+    """Records every prompt; returns a canned answer.
 
-    Records the LangChain message list the planner hands the model: the
-    assembled system message first, the current question last.
+    For Stage A it returns the evidence prompt itself as the "summary", so
+    the final assembled prompt still contains the evidence these regression
+    tests inspect.  Stage B gets the canned response.
     """
 
     def __init__(self, response="STUB RESPONSE"):
@@ -183,6 +183,10 @@ class SpyLLM:
 
     def invoke(self, messages, config=None):
         self.calls.append(list(messages))
+        if messages and str(messages[0].content).startswith(
+            SUMMARIZATION_SYSTEM_PROMPT
+        ):
+            return AIMessage(content=str(messages[0].content))
         return AIMessage(content=self.response)
 
 
@@ -208,7 +212,9 @@ def plan(retriever, context, user_input, response="STUB RESPONSE", **kwargs):
         context=context,
         **kwargs,
     )
-    prompt = llm.calls[0][0].content if llm.calls else ""
+    # The final assembled prompt: system boundary first, then the summary
+    # (which this spy copies verbatim) and the answer rules.
+    prompt = llm.calls[-1][0].content if llm.calls else ""
     return result, prompt
 
 

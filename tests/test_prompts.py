@@ -20,6 +20,11 @@ from prompts import (
     BIDS_SYSTEM_PROMPT,
     INTENT_UNCERTAIN_SECTION,
     REJECTION_INSTRUCTION,
+    SUMMARY_PLACEHOLDER,
+    SUMMARIZATION_PROMPT,
+    SUMMARIZATION_SYSTEM_PROMPT,
+    render_final_content,
+    render_summarization_content,
     render_system_content,
     retrieval_note,
     to_chat_history,
@@ -245,3 +250,61 @@ def test_retrieval_note_tracks_relevance_and_quality():
     # lexical quality adds the weak-background line
     assert "treat every record above as weak background" in \
         retrieval_note(FakeRetrieval(quality="lexical"))
+
+
+# ---------------------------------------------------------------------------
+# Stage separation
+# ---------------------------------------------------------------------------
+
+
+def test_summarization_prompt_has_only_its_own_short_system_and_evidence():
+    text = render_summarization_content(
+        context="CTX",
+        retrieval=FakeRetrieval(),
+        dataset_structure="tree",
+        file_content="digest",
+    )
+    assert text.startswith(SUMMARIZATION_SYSTEM_PROMPT)
+    assert "[Issue / Application Context]" in text
+    assert "[Dataset Structure" in text
+    assert "[File Content" in text
+    assert "[Retrieved BIDS Knowledge]" in text
+    assert "[Retrieval Note]" in text
+    # The answer writer's rules are not Stage A's business.
+    assert "System: MAIN" not in text
+    assert "[Grounding and Provenance Rules]" not in text
+    assert "[ANSWER CHECKLIST" not in text
+    assert "[Example Policy" not in text
+
+
+def test_final_prompt_does_not_reintroduce_the_raw_evidence():
+    contract = AnswerContract(rule_id="RULE_1", field="License")
+    text = render_final_content(
+        system_prompt="MAIN",
+        summary="SUMMARY TEXT",
+        history=[{"role": "user", "content": "earlier"}],
+        contract=contract,
+    )
+    assert text.startswith("System: MAIN")
+    assert "[Summarized Evidence]\nSUMMARY TEXT" in text
+    assert "[Grounding and Provenance Rules]" in text
+    assert "[Conversation History" in text
+    assert "[ANSWER CHECKLIST" in text
+    # Raw Stage A sections are not re-sent to the answer writer.
+    assert "[Issue / Application Context]" not in text
+    assert "[Dataset Structure" not in text
+    assert "[File Content" not in text
+    assert "[Retrieved BIDS Knowledge]" not in text
+    assert "[Retrieval Note]" not in text
+
+
+def test_summarization_template_has_no_history_placeholder():
+    assert set(SUMMARIZATION_PROMPT.input_variables) == {
+        "system_content", "user_input",
+    }
+    assert "history" not in SUMMARIZATION_PROMPT.input_variables
+
+
+def test_export_placeholder_is_explicit():
+    assert "[Summarization output]" in SUMMARY_PLACEHOLDER
+    assert "generated at request time" in SUMMARY_PLACEHOLDER

@@ -90,6 +90,48 @@ def test_snapshot_is_a_copy_not_the_live_record():
     assert prompt_log.snapshot()["output"] == "an answer"
 
 
+def test_summarization_and_final_are_both_recorded_and_totalled():
+    prompt_log.reset()
+    prompt_log.begin(
+        "SUMMARY SYSTEM", SYSTEM_PROMPT, stage="summarization",
+    )
+    prompt_log.record_generation(
+        "compact evidence summary",
+        model="stub/stub-7b-instruct",
+        prompt_tokens=100,
+        generated_tokens=20,
+        seconds=2.0,
+        stage="summarization",
+    )
+    prompt_log.begin("FINAL SYSTEM", USER_PROMPT, stage="final")
+    prompt_log.record_generation(
+        AGENT_OUTPUT,
+        model="stub/stub-7b-instruct",
+        prompt_tokens=50,
+        generated_tokens=10,
+        seconds=1.5,
+        stage="final",
+    )
+
+    record = prompt_log.snapshot()
+    assert record["system_prompt"] == "FINAL SYSTEM"
+    assert record["user_prompt"] == USER_PROMPT
+    assert record["output"] == AGENT_OUTPUT
+    # Top-level counters are the full two-call cost.
+    assert record["prompt_tokens"] == 150
+    assert record["generated_tokens"] == 30
+    assert record["generation_seconds"] == 3.5
+    assert record["total_prompt_tokens"] == 150
+    assert record["total_generated_tokens"] == 30
+    assert record["total_generation_seconds"] == 3.5
+    # The per-stage detail is preserved for the record dialog.
+    summary = record["stages"]["summarization"]
+    assert summary["system_prompt"] == "SUMMARY SYSTEM"
+    assert summary["output"] == "compact evidence summary"
+    assert summary["prompt_tokens"] == 100
+    assert record["stages"]["final"]["output"] == AGENT_OUTPUT
+
+
 def test_generation_metadata_is_optional():
     _begun()
     prompt_log.record_generation(AGENT_OUTPUT)

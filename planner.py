@@ -80,8 +80,17 @@ from laya_decision import LayaDecisionEngine
 from observability import StepLogger
 from output_gate import check as check_contract
 from output_gate import response_checks as _gate_response_checks
+from prompt_log import begin_request as begin_prompt_record
 from prompt_log import suspended as suspend_prompt_log
-from prompts import BIDS_PROMPT, render_system_content, to_chat_history
+from prompts import (
+    BIDS_PROMPT,
+    SUMMARY_PLACEHOLDER,
+    SUMMARIZATION_PROMPT,
+    render_final_content,
+    render_summarization_content,
+    render_system_content,
+    to_chat_history,
+)
 from retriever import Retriever, RetrievalResult
 from tool_registry import ToolRegistry
 from utils import compact_json
@@ -90,6 +99,11 @@ logger = logging.getLogger(__name__)
 
 # Truthful execution status reported for action requests in this phase.
 EXECUTION_NOT_AVAILABLE = "not_available"
+
+#: The summarization stage is a bounded, extractive step.  It gets a small
+#: token budget so the extra model call cannot turn into a second long answer;
+#: the final stage still has the configured answer budget.
+SUMMARIZATION_MAX_NEW_TOKENS = 320
 
 # Keys that mark a context as carrying a concrete BIDS issue. Used only to
 # decide whether "unclear" can safely fall back to an explanation (context
@@ -172,8 +186,13 @@ class Planner:
         tools: Optional[ToolRegistry] = None,
         laya: Optional[Any] = None,
         intent_classifier: Optional[Any] = None,
+        summarizer: Optional[Any] = None,
     ):
         self.llm = llm
+        # Stage A runs on the same backend by default, but a separate adapter
+        # is allowed: Agent supplies one whose prompt-log stage and token
+        # budget are configured for summarization.
+        self.summarizer = summarizer if summarizer is not None else llm
         # The planner speaks the LangChain retriever interface; a raw
         # ``Retriever`` is wrapped on the spot so either spelling works.
         self.retriever: KBRetriever = (
@@ -297,10 +316,11 @@ class Planner:
         """The request ``/predict`` would send, without generating an answer.
 
         Runs the same intent decision, retrieval, answer contract and
-        system-prompt rendering as :meth:`execute`, and stops before the
+        two-stage prompt rendering as :meth:`execute`, and stops before the
         model call. No checkpoint is loaded, so this is cheap and costs no
-        GPU time; the text returned is exactly the system half a real
-        request would carry, with the question unchanged.
+        GPU time. The top-level pair is the final answer prompt (with an
+        explicit summary placeholder); the nested ``summarization`` pair is
+        Stage A with the real evidence. Both use the question unchanged.
 
         The desktop app uses this to export the request side of every
         validation finding for dataset review and fine-tuning. ``history``
@@ -328,20 +348,30 @@ class Planner:
             }
         retrieval = self._retrieve(context, question)
         contract = build_contract(context, retrieval, file_content)
-        system_content = render_system_content(
-            system_prompt=system_prompt,
+        summarization_content = render_summarization_content(
             context=str_context,
             retrieval=retrieval,
+            dataset_structure=dataset_structure,
+            file_content=file_content,
+        )
+        final_content = render_final_content(
+            system_prompt=system_prompt,
+            summary=SUMMARY_PLACEHOLDER,
             action_unavailable=decision.intent == INTENT_FIX,
             unclear=decision.intent == INTENT_UNCLEAR,
             history=history,
-            dataset_structure=dataset_structure,
-            file_content=file_content,
             contract=contract,
         )
         return {
-            "system_prompt": system_content,
+            # Top-level fields stay what callers already read: the final
+            # answer-writing prompt and the user's question.  The
+            # summarization pair is additional, not a replacement.
+            "system_prompt": final_content,
             "user_prompt": question,
+            "summarization": {
+                "system_prompt": summarization_content,
+                "user_prompt": question,
+            },
             "intent": decision.intent,
             "classification_source": decision.source,
             "prompt_available": True,
@@ -353,15 +383,15 @@ class Planner:
     # The pipeline (LangChain orchestration; deterministic internals)
     # ------------------------------------------------------------------
 
-    def _llm_runnable(self) -> Runnable:
-        """The generation step as a runnable.
+    @staticmethod
+    def _as_runnable(llm: Any, name: str) -> Runnable:
+        """Adapt one chat backend to a LangChain runnable.
 
         A ``Runnable`` (the production :class:`local_chat_model.LocalChatModel`,
         or a mock) is used as-is; any other object is adapted through its
         ``invoke(messages)`` method so the same pipeline serves both
         without the tests needing to subclass LangChain's chat models.
         """
-        llm = self.llm
         if isinstance(llm, Runnable):
             return llm
 
@@ -376,7 +406,15 @@ class Planner:
                 content=str(result)
             )
 
-        return RunnableLambda(call, name="llm")
+        return RunnableLambda(call, name=name)
+
+    def _llm_runnable(self) -> Runnable:
+        """The final answer-writing stage as a runnable."""
+        return self._as_runnable(self.llm, "llm")
+
+    def _summarizer_runnable(self) -> Runnable:
+        """The evidence-summarization stage as a runnable."""
+        return self._as_runnable(self.summarizer, "summarizer")
 
     @staticmethod
     def _intent_lane(action_unavailable: bool, unclear: bool) -> Runnable:
@@ -397,22 +435,28 @@ class Planner:
         return RunnableLambda(apply, name=name)
 
     def _build_pipeline(self) -> Runnable:
-        """One request as an explicit LangChain LCEL graph.
+        """One request as an explicit two-stage LangChain LCEL graph.
 
         * ``bids_intent_route`` — ``RunnableBranch`` selects the explain,
           fix or unclear lane and sets the truthful banners. This is the
           only place the intent changes prompt construction.
-        * ``bids_evidence`` — retrieve for the issue and render the
-          system half of the prompt (deterministic; no model);
-        * ``RunnableParallel`` — generate the answer while retaining the
-          prepared state for the result step;
+        * ``bids_evidence`` — retrieve for the issue and render Stage A's
+          system content (deterministic; no model);
+        * ``bids_summarize`` — the short summarization-agent call. It sees
+          the issue, dataset/file evidence, retrieved records, retrieval
+          note and the user's question, and returns a compact summary;
+        * ``bids_final_prompt`` — render Stage B from the main system
+          prompt, the summary, the grounding rules and the answer checklist;
+        * ``bids_answer`` — the final answer-writing call;
         * ``bids_result`` — run the deterministic response checks and
           assemble the :class:`PlannerResult`.
 
-        The model is still used only for the answer (and, in auto mode,
-        the short intent call). Retrieval, contract, gate and fallbacks
-        remain ordinary deterministic functions.
+        The model is used for the summary, the answer, and (in auto mode)
+        the short intent call. Retrieval, both prompt renderings, the
+        contract, gate and fallbacks remain ordinary deterministic
+        functions.
         """
+        summarization_branch = SUMMARIZATION_PROMPT | self._summarizer_runnable()
         answer_branch = BIDS_PROMPT | self._llm_runnable()
         route = RunnableBranch(
             (
@@ -429,6 +473,11 @@ class Planner:
             route
             | RunnableLambda(self._prepare, name="bids_evidence")
             | RunnableParallel(
+                summary=summarization_branch,
+                state=RunnablePassthrough(),
+            )
+            | RunnableLambda(self._build_final_prompt, name="bids_final_prompt")
+            | RunnableParallel(
                 answer=answer_branch,
                 state=RunnablePassthrough(),
             )
@@ -436,30 +485,28 @@ class Planner:
         )
 
     def _prepare(self, state: Dict[str, Any]) -> Dict[str, Any]:
-        """Evidence step: retrieval + system-content rendering.
+        """Stage A: retrieval + the summarization prompt (no model).
 
-        Returns the prepared state the prompt template reads
-        (``system_content`` / ``history`` / ``user_input``) plus the
-        pieces the result step needs (retrieval outcome, decision,
-        which banners were requested, the dataset evidence fields).
+        The returned ``system_content`` is the *summarization* content for
+        the Stage A template.  :meth:`_build_final_prompt` replaces it with
+        the final answer-writing content after the summary comes back.
         """
+        begin_prompt_record()
         retrieval = self._retrieve(state["context"], state["user_input"])
         contract = build_contract(
             state["context"], retrieval, state["file_content"]
         )
-        system_content = render_system_content(
-            system_prompt=state["system_prompt"],
+        summarization_content = render_summarization_content(
             context=state["str_context"],
             retrieval=retrieval,
-            action_unavailable=state["action_unavailable"],
-            unclear=state["unclear"],
-            history=state["history"],
             dataset_structure=state["dataset_structure"],
             file_content=state["file_content"],
-            contract=contract,
         )
         return {
-            "system_content": system_content,
+            # Stage A consumes this key, then Stage B overwrites it.
+            "system_content": summarization_content,
+            "summarization_content": summarization_content,
+            "system_prompt": state["system_prompt"],
             "user_input": state["user_input"],
             "history": to_chat_history(state["history"]),
             "retrieval": retrieval,
@@ -472,6 +519,27 @@ class Planner:
             "str_context": state["str_context"],
             "raw_history": state["history"],
         }
+
+    @staticmethod
+    def _as_text(message: Any) -> str:
+        if isinstance(message, AIMessage):
+            return str(message.content)
+        return str(message)
+
+    def _build_final_prompt(self, bundle: Dict[str, Any]) -> Dict[str, Any]:
+        """Stage B: replace the Stage A prompt with the final-system prompt."""
+        state = dict(bundle["state"])
+        summary = self._as_text(bundle.get("summary"))
+        state["summarization"] = summary
+        state["system_content"] = render_final_content(
+            system_prompt=state["system_prompt"],
+            summary=summary,
+            action_unavailable=state["action_unavailable"],
+            unclear=state["unclear"],
+            history=state["raw_history"],
+            contract=state["contract"],
+        )
+        return state
 
     def _build_result(self, bundle: Dict[str, Any]) -> PlannerResult:
         """Result step: deterministic checks + honest metadata."""

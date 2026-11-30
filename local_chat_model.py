@@ -58,6 +58,14 @@ class LocalChatModel(BaseChatModel):
     #: Passed through to ``LLM.chat``; ``None`` keeps the backend's own
     #: configured value (the default for the production wiring).
     enable_thinking: Optional[bool] = None
+    #: Per-call overrides used by the summarization stage.  ``None`` means
+    #: "use the backend's configured value".
+    max_new_tokens: Optional[int] = None
+    temperature: Optional[float] = None
+    do_sample: Optional[bool] = None
+    #: Prompt-log stage name: ``"summarization"`` for Stage A, ``"final"``
+    #: for Stage B.  The backend records each stage separately.
+    prompt_stage: str = "final"
 
     @property
     def _llm_type(self) -> str:
@@ -88,6 +96,10 @@ class LocalChatModel(BaseChatModel):
             user_prompt,
             self.enable_thinking,
             history=history or None,
+            max_new_tokens=self.max_new_tokens,
+            temperature=self.temperature,
+            do_sample=self.do_sample,
+            stage=self.prompt_stage,
         )
         generation = ChatGeneration(
             message=AIMessage(content=raw),

@@ -75,10 +75,19 @@ class TestPlannerPipeline:
         assert result.response == "ANSWER."
         assert result.intent == "explain"
         assert result.retrieval_found is True
-        assert len(llm.calls) == 1
-        # the model saw the assembled system message and the question
-        assert llm.calls[0][0].content.startswith("System: S")
-        assert llm.calls[0][-1].content == "Explain."
+        # Stage A summarizes the evidence, Stage B writes the answer.
+        assert len(llm.calls) == 2
+        summary_messages, final_messages = llm.calls
+        assert summary_messages[0].content.startswith(
+            "You are the evidence summarizer"
+        )
+        assert "JSON_SCHEMA_VALIDATION_ERROR" in summary_messages[0].content
+        # the final model saw the assembled system message and the question
+        assert final_messages[0].content.startswith("System: S")
+        assert "[Summarized Evidence]" in final_messages[0].content
+        assert "[Issue / Application Context]" not in final_messages[0].content
+        assert "[Retrieved BIDS Knowledge" not in final_messages[0].content
+        assert final_messages[-1].content == "Explain."
 
     def test_runnable_llm_is_used_directly(self, kb_retriever):
         """A real LangChain runnable (not a duck-typed spy) plugs straight
@@ -94,11 +103,11 @@ class TestPlannerPipeline:
         result = p.execute(system_prompt="S", user_input="Explain.",
                            context=ISSUE_001)
         assert result.response == "RUNNABLE ANSWER"
-        assert calls
-        # the branch handed the runnable the rendered prompt value
+        assert len(calls) == 2
+        # the final branch handed the runnable the rendered prompt value
         from langchain_core.prompt_values import ChatPromptValue
-        assert isinstance(calls[0], ChatPromptValue)
-        messages = calls[0].to_messages()
+        assert isinstance(calls[-1], ChatPromptValue)
+        messages = calls[-1].to_messages()
         assert messages[0].type == "system"
         assert messages[-1].content == "Explain."
 
@@ -126,7 +135,9 @@ class TestPlannerPipeline:
         p.execute(system_prompt="S", user_input="One.", context=ISSUE_001)
         p.execute(system_prompt="S", user_input="Two.", context=ISSUE_001)
         assert p._pipeline is first
-        assert [c[-1].content for c in llm.calls] == ["One.", "Two."]
+        # One summarization and one final call per request.
+        assert len(llm.calls) == 4
+        assert [c[-1].content for c in llm.calls[1::2]] == ["One.", "Two."]
 
 
 # ---------------------------------------------------------------------------

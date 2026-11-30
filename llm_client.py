@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import inspect
 import json
 import time
 from typing import Any, Dict, List, Optional
 
 import torch
-from transformers import AutoConfig, AutoTokenizer, AutoModelForCausalLM
+from transformers import AutoConfig, AutoTokenizer, AutoModelForCausalLM, DynamicCache
 
 try:
     import bitsandbytes as bnb
@@ -19,6 +20,17 @@ import prompt_log
 from config import CONFIG, AgentConfig, LLMConfig
 from intent_classifier import IntentClassifier
 from model_manager import manager as model_manager
+
+
+#: How many prompt tokens are prefilled in one forward pass.
+#:
+#: Attention cost grows with the square of the prompt length. On a 4 GB
+#: card a 5,000-token prompt is a single forward pass that needs roughly
+#: 6 GB for the attention matrix, so Windows silently spills it into
+#: shared memory and the first token takes minutes. The same tokens fed
+#: in chunks build the identical KV cache while keeping each attention
+#: matrix small enough to stay on the card.
+PREFILL_CHUNK_TOKENS = 512
 
 
 class LLM:
@@ -270,9 +282,23 @@ class LLM:
         user_prompt: str,
         enable_thinking: Optional[bool] = None,
         history: Optional[List[Dict[str, str]]] = None,
+        *,
+        max_new_tokens: Optional[int] = None,
+        temperature: Optional[float] = None,
+        do_sample: Optional[bool] = None,
+        stage: str = "final",
     ) -> str:
         self._ensure_loaded()
-        return self._generate(system_prompt, user_prompt, enable_thinking, history)
+        return self._generate(
+            system_prompt,
+            user_prompt,
+            enable_thinking,
+            history,
+            max_new_tokens=max_new_tokens,
+            temperature=temperature,
+            do_sample=do_sample,
+            stage=stage,
+        )
 
     def classify(
         self,
@@ -296,7 +322,55 @@ class LLM:
             temperature=0.0,
             do_sample=False,
             save_log=False,
+            stage="intent",
         )
+
+    def _prefill_cache(
+        self,
+        input_ids: torch.Tensor,
+        attention_mask: torch.Tensor,
+    ) -> Any:
+        """Build the KV cache for a long prompt in bounded chunks.
+
+        ``transformers.generate`` prefills the whole prompt in one forward
+        pass. The attention matrix for that pass is
+        ``heads x prompt_tokens x prompt_tokens``; at a few thousand
+        tokens it no longer fits a 4 GB GPU, so Windows backs it with
+        shared system memory and generation drops to a crawl. Feeding the
+        same tokens in chunks produces the same cache with a bounded peak.
+
+        The final token is deliberately left out: ``generate`` consumes it
+        as a normal one-token step, so the first generated token is
+        sampled exactly like every later one.
+        """
+        cache = DynamicCache()
+        prefix_length = int(input_ids.shape[-1]) - 1
+        chunk_size = max(1, int(PREFILL_CHUNK_TOKENS))
+        parameters = inspect.signature(self._model.forward).parameters
+        supports_cache_position = "cache_position" in parameters
+        supports_logits_to_keep = "logits_to_keep" in parameters
+
+        for start in range(0, prefix_length, chunk_size):
+            end = min(start + chunk_size, prefix_length)
+            kwargs: Dict[str, Any] = {
+                "input_ids": input_ids[:, start:end],
+                # The mask covers the whole prefix, not just this chunk:
+                # that is what makes the chunk attend to what came before.
+                "attention_mask": attention_mask[:, :end],
+                "past_key_values": cache,
+                "use_cache": True,
+            }
+            if supports_cache_position:
+                kwargs["cache_position"] = torch.arange(
+                    start, end, device=input_ids.device,
+                )
+            if supports_logits_to_keep:
+                # Only the cache is wanted here; a logits matrix for every
+                # chunk token would add hundreds of MB for nothing.
+                kwargs["logits_to_keep"] = 1
+            with torch.no_grad():
+                self._model(**kwargs)
+        return cache
 
     def _generate(
         self,
@@ -309,6 +383,7 @@ class LLM:
         temperature: Optional[float] = None,
         do_sample: Optional[bool] = None,
         save_log: bool = True,
+        stage: str = "final",
     ) -> str:
         # The conversation travels as real chat turns, in order, between
         # the system prompt and the live question — the shape the chat
@@ -373,12 +448,16 @@ class LLM:
         # calls opt out: they are routing metadata, not the user's answer.
         started = time.perf_counter()
         if save_log:
-            prompt_log.begin(system_prompt, user_prompt)
+            prompt_log.begin(system_prompt, user_prompt, stage=stage)
 
         inputs = self._tokenizer(
             text,
             return_tensors="pt",
         ).to(self._model.device)
+        input_ids = inputs.input_ids
+        attention_mask = inputs.get("attention_mask")
+        if attention_mask is None:
+            attention_mask = torch.ones_like(input_ids)
 
         # temperature / top_p / top_k are ignored unless generation
         # samples — transformers reports them as "not valid ... may be
@@ -414,9 +493,33 @@ class LLM:
         # waiting client's clock starts. Set before the call that blocks so
         # the phase is never "loading" while tokens are being produced.
         agent_state.generating()
-        outputs = self._model.generate(**inputs, **gen_kwargs)
 
-        generated_ids = outputs[0][inputs.input_ids.shape[-1]:]
+        # A long prompt is built into the KV cache in chunks; only its last
+        # token goes through generate. A short prompt keeps the ordinary
+        # single-forward path. Both produce the same answer.
+        past_key_values = None
+        generate_input_ids = input_ids
+        if input_ids.shape[-1] > PREFILL_CHUNK_TOKENS + 1:
+            past_key_values = self._prefill_cache(input_ids, attention_mask)
+            generate_input_ids = input_ids[:, -1:]
+
+        generate_kwargs = dict(gen_kwargs)
+        generate_kwargs["attention_mask"] = attention_mask
+        if past_key_values is not None:
+            generate_kwargs["past_key_values"] = past_key_values
+            # generate() derives cache_position from the *input_ids* length,
+            # not from the cache length. With a prefilled cache and one
+            # input token it would slice the position to nothing, so give
+            # it the real position of the last prompt token explicitly.
+            generate_kwargs["cache_position"] = torch.tensor(
+                [input_ids.shape[-1] - 1], device=input_ids.device,
+            )
+        outputs = self._model.generate(
+            input_ids=generate_input_ids,
+            **generate_kwargs,
+        )
+
+        generated_ids = outputs[0][generate_input_ids.shape[-1]:]
         answer = self._tokenizer.decode(
             generated_ids,
             skip_special_tokens=True,
@@ -436,6 +539,7 @@ class LLM:
                 prompt_tokens=int(inputs.input_ids.shape[-1]),
                 generated_tokens=int(generated_ids.shape[-1]),
                 seconds=time.perf_counter() - started,
+                stage=stage,
             )
         return answer
 
@@ -450,13 +554,18 @@ class LLMClient:
         system_prompt: str,
         user_prompt: str,
         history: Optional[List[Dict[str, str]]] = None,
+        *,
+        stage: str = "final",
     ) -> str:
         """Send one prompt to the model, with the conversation so far.
 
         ``history`` is passed through as chat turns rather than folded
-        into ``system_prompt`` — see :meth:`LLM._generate`.
+        into ``system_prompt`` — see :meth:`LLM._generate`.  ``stage`` names
+        the prompt-log slot (``summarization`` or ``final``).
         """
-        return self.llm.chat(system_prompt, user_prompt, history=history)
+        return self.llm.chat(
+            system_prompt, user_prompt, history=history, stage=stage,
+        )
 
     def classify_intent(self, user_input: str, context: str) -> Optional[str]:
         """Classify whether the user wants an explanation or a fix.

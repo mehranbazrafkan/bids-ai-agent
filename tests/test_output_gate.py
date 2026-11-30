@@ -247,7 +247,8 @@ def test_clean_answer_costs_no_extra_model_call(kb):
         context=CASES[0]["issue"],
         file_content=CASES[0]["file_content"],
     )
-    assert len(llm.calls) == 1
+    # Summarization + final answer; no third (repair) call.
+    assert len(llm.calls) == 2
     assert result.response == CLEAN_ANSWERS["license_todo"]
     assert result.diagnostics["gate"]["applied"] is False
 
@@ -283,12 +284,15 @@ class _LoggingBackend:
         self.calls = 0
 
     def chat(self, system_prompt, user_prompt, enable_thinking=None,
-             history=None):
+             history=None, **kwargs):
         import prompt_log
 
         self.calls += 1
-        prompt_log.begin(system_prompt, user_prompt)
-        prompt_log.record_generation(self.answer, model=self.model_name)
+        stage = kwargs.get("stage", "final")
+        prompt_log.begin(system_prompt, user_prompt, stage=stage)
+        prompt_log.record_generation(
+            self.answer, model=self.model_name, stage=stage,
+        )
         return self.answer
 
 
@@ -305,7 +309,10 @@ def test_repair_does_not_overwrite_the_prompt_log(kb):
 
     backend = _LoggingBackend(CASES[0]["output"])
     planner = Planner(
-        llm=LocalChatModel(llm=backend), retriever=kb, laya=NoLaya()
+        llm=LocalChatModel(llm=backend, prompt_stage="final"),
+        retriever=kb,
+        laya=NoLaya(),
+        summarizer=LocalChatModel(llm=backend, prompt_stage="summarization"),
     )
     prompt_log.reset()
     result = planner.execute(
@@ -315,7 +322,9 @@ def test_repair_does_not_overwrite_the_prompt_log(kb):
         file_content=CASES[0]["file_content"],
     )
     record = prompt_log.snapshot() or {}
-    assert backend.calls == 2                     # main generation + repair
+    # summarization + main generation + repair
+    assert backend.calls == 3
+    assert set(record.get("stages") or {}) == {"summarization", "final"}
     assert result.diagnostics["gate"]["repaired"] is True
     # The record holds the system prompt exactly as the planner assembled
     # it — the planner's own header inside the evidence-rich prompt.

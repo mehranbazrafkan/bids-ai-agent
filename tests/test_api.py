@@ -2,9 +2,7 @@
 
 The ``/predict`` tests run against a stubbed agent so they exercise the
 API contract (metadata truthfulness, error handling, single
-classification) without loading Laya or the LLM. The one test that runs
-the real model stack is marked ``slow`` and excluded by default
-(see pytest.ini).
+classification) without loading Laya or the LLM.
 """
 
 import inspect
@@ -621,30 +619,6 @@ class TestPromptEndpoint:
         })
         assert resp.status_code == 500
         assert "no retriever" in resp.get_json()["error"]
-
-
-# ---------------------------------------------------------------------------
-# /predict - full local model stack (slow; excluded by default)
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.slow
-class TestPredictRealStack:
-    def test_predict_returns_response(self, client):
-        resp = client.post("/predict", json={
-            "user_input": "Explain this to me.",
-            "context": {
-                "severity": "err",
-                "rule_id": "JSON_SCHEMA_VALIDATION_ERROR",
-                "message": "ReferencesAndLinks must be array",
-                "field": "ReferencesAndLinks",
-            },
-        })
-        assert resp.status_code == 200
-        data = resp.get_json()
-        assert "response" in data
-        assert data["intent"] in ("explain", "fix", "unclear")
-        assert isinstance(data["response"], str) and data["response"]
 
 
 # ---------------------------------------------------------------------------

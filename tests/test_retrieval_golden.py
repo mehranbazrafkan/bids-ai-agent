@@ -37,7 +37,7 @@ GOLDEN_004_TOP3 = [
 ]
 
 # ---------------------------------------------------------------------------
-# The four sample issues (same payloads tests/test_agent.py uses)
+# The four sample issues used by the old end-to-end agent checks
 # ---------------------------------------------------------------------------
 
 SAMPLE_001 = {

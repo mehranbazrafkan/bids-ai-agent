@@ -260,11 +260,11 @@ So the shipped runtime differs from both the documented defaults and the tested 
 
 ## B.8 Tests and CI
 
-415 tests collected; 386 run fast; 29 are slow (real model). **[V]**
+The suite collects only fast, mocked tests; model inference is not automated. **[V]**
 
 `quality_set.jsonl` holds 36 frozen findings: 20 `validator_impl`, 10 `validator_spec`, 6 `manager_todo`. **[V]**
 
-CI (`.github/workflows/quality.yml`) runs the fast suite, `eval_quality.py --audit-kb`, and the baseline; a separate GPU job runs `pytest -m slow` and `eval_quality.py --live --min-score 0.9`. **[V]**
+CI (`.github/workflows/quality.yml`) runs the fast suite, `eval_quality.py --audit-kb`, and the baseline; there is no GPU/model-inference job. **[V]**
 
 ## B.9 Claims vs behaviour
 

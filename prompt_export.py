@@ -14,25 +14,43 @@ from collections.abc import Mapping
 from typing import Any
 
 
+def _section(title: str, content: Any) -> str:
+    rule = "-" * len(title)
+    return f"{title}\n{rule}\n{str(content or '').strip()}\n"
+
+
 def render_prompt_log(record: Mapping[str, Any]) -> str:
     """Format a prompt record as the app's per-finding ``.log`` file.
 
-    ``system_prompt`` already contains the instructions and every evidence
-    section (issue, file digest, dataset tree, retrieved knowledge and the
-    answer checklist). ``user_prompt`` is the question that follows it.
-    There is no output section: this is the request side of a fine-tuning
-    pair, not a conversation.
+    A two-stage record renders both stages in execution order: the
+    summarization prompt that reads the raw evidence, then the final prompt
+    that reads the summary plus the answer rules.  A legacy record with no
+    summarization stage keeps the old single-prompt shape.  There is no
+    output section: this is the request side of a fine-tuning pair, not a
+    conversation.
     """
+    summarization = record.get("summarization") or (
+        (record.get("stages") or {}).get("summarization")
+    )
     system = str(record.get("system_prompt") or "").strip()
     user = str(record.get("user_prompt") or "").strip()
-    return (
-        "[System prompt]\n"
-        "---------------\n"
-        f"{system}\n\n"
-        "[User prompt]\n"
-        "-------------\n"
-        f"{user}\n"
-    )
+
+    parts: list[str] = []
+    if isinstance(summarization, Mapping):
+        parts.append(_section(
+            "[Summarization system prompt]",
+            summarization.get("system_prompt"),
+        ))
+        parts.append(_section(
+            "[Summarization user prompt]",
+            summarization.get("user_prompt"),
+        ))
+        parts.append(_section("[System prompt]", system))
+        parts.append(_section("[User prompt]", user))
+    else:
+        parts.append(_section("[System prompt]", system))
+        parts.append(_section("[User prompt]", user))
+    return "\n".join(parts)
 
 
 __all__ = ["render_prompt_log"]

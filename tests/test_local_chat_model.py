@@ -25,10 +25,11 @@ class FakeBackend:
         self.calls = []
 
     def chat(self, system_prompt, user_prompt, enable_thinking=None,
-             history=None):
+             history=None, **kwargs):
         self.calls.append(
             (system_prompt, user_prompt, enable_thinking, history)
         )
+        self.last_kwargs = kwargs
         return self.answer
 
 
@@ -129,6 +130,23 @@ def test_enable_thinking_override_is_forwarded():
         [SystemMessage(content="S"), HumanMessage(content="Q")]
     )
     assert backend.calls[0][2] is False
+
+
+def test_summarization_overrides_and_stage_are_forwarded():
+    backend = FakeBackend()
+    LocalChatModel(
+        llm=backend,
+        prompt_stage="summarization",
+        max_new_tokens=320,
+        temperature=0.0,
+        do_sample=False,
+    ).invoke([SystemMessage(content="S"), HumanMessage(content="Q")])
+    assert backend.last_kwargs == {
+        "max_new_tokens": 320,
+        "temperature": 0.0,
+        "do_sample": False,
+        "stage": "summarization",
+    }
 
 
 # ---------------------------------------------------------------------------

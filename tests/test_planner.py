@@ -156,24 +156,30 @@ class TestExplainPath:
         assert result.classification_source == "laya"
         assert result.response == "A grounded explanation."
 
-        # Exactly one classification, one generation.
+        # Exactly one classification, then summarization and final answer.
         assert laya.calls == 1
-        assert len(llm.calls) == 1
+        assert len(llm.calls) == 2
 
-        messages = llm.calls[0]
-        system_prompt = messages[0].content
-        user_prompt = messages[-1].content
-        # system instructions first, user's actual question forwarded
+        summary_messages, final_messages = llm.calls
+        summary_prompt = summary_messages[0].content
+        system_prompt = final_messages[0].content
+        user_prompt = final_messages[-1].content
+        # The final stage has the main system instruction first and receives
+        # the user's actual question; the raw evidence belongs to Stage A.
         assert system_prompt.startswith("System: SYSTEM BOUNDARY")
         assert user_prompt == "What does this error mean?"
-        # issue data present
-        assert "JSON_SCHEMA_VALIDATION_ERROR" in system_prompt
-        assert "ReferencesAndLinks" in system_prompt
-        # retrieved knowledge present as evidence
-        assert "[Retrieved BIDS Knowledge" in system_prompt
-        assert "=== Knowledge Item" in system_prompt
+        assert "[Summarized Evidence]" in system_prompt
+        assert "[Issue / Application Context]" not in system_prompt
+        assert "[Retrieved BIDS Knowledge" not in system_prompt
+        assert "=== Knowledge Item" not in system_prompt
+        # Stage A has the issue and retrieved knowledge.
+        assert "JSON_SCHEMA_VALIDATION_ERROR" in summary_prompt
+        assert "ReferencesAndLinks" in summary_prompt
+        assert "[Retrieved BIDS Knowledge" in summary_prompt
+        assert "=== Knowledge Item" in summary_prompt
         # no action-unavailable banner on a pure explain request
         assert "Execution Not Available" not in system_prompt
+        assert "Execution Not Available" not in summary_prompt
 
         # retrieval outcome is reported truthfully
         assert result.retrieval_found is True
@@ -285,11 +291,12 @@ class TestActionPath:
         # No tool was dispatched (SpyRegistry.execute would have failed the test).
         assert tools.execute_calls == []
 
-        system_prompt = llm.calls[0][0].content
-        assert "[Action Requested — Execution Not Available]" in system_prompt
-        # The request is still served with grounded evidence.
-        assert "JSON_SCHEMA_VALIDATION_ERROR" in system_prompt
-        assert "[Retrieved BIDS Knowledge" in system_prompt
+        summary_prompt = llm.calls[0][0].content
+        final_prompt = llm.calls[-1][0].content
+        assert "[Action Requested — Execution Not Available]" in final_prompt
+        # Stage A still sees the raw evidence the final stage summarizes.
+        assert "JSON_SCHEMA_VALIDATION_ERROR" in summary_prompt
+        assert "[Retrieved BIDS Knowledge" in summary_prompt
         assert result.retrieval_found is True
 
     def test_mixed_explain_and_act_request_still_explains(self, kb_retriever):
@@ -307,9 +314,10 @@ class TestActionPath:
 
         assert result.intent == "fix"
         assert result.execution_status == "not_available"
-        system_prompt = llm.calls[0][0].content
-        assert "Execution Not Available" in system_prompt
-        assert "=== Knowledge Item" in system_prompt  # explanation evidence
+        final_prompt = llm.calls[-1][0].content
+        summary_prompt = llm.calls[0][0].content
+        assert "Execution Not Available" in final_prompt
+        assert "=== Knowledge Item" in summary_prompt  # explanation evidence
 
     def test_action_request_with_empty_context_still_honest(self, kb_retriever):
         laya = SpyLaya(LayaDecision(INTENT_ACTION, 0.9, "laya"))
@@ -355,7 +363,7 @@ class TestUnclearPath:
         assert result.intent == "unclear"
         assert result.classification_source == "fallback"
         assert llm.calls, "issue context supports a safe explanation"
-        system_prompt = llm.calls[0][0].content
+        system_prompt = llm.calls[-1][0].content
         assert "[Intent Uncertain]" in system_prompt
         # explanation-only behavior is preserved
         assert result.tool_used is None
@@ -423,7 +431,8 @@ class TestPipelineMechanics:
                    {"role": "assistant", "content": "Earlier answer."}]
         p.execute(system_prompt="S", user_input="And now?",
                   context=ISSUE_001, history=history)
-        messages = llm.calls[0]
+        # History belongs to the final stage; Stage A is evidence-only.
+        messages = llm.calls[-1]
         system_prompt = messages[0].content
         # The turns travel as real chat messages between the system
         # message and the current question, in order.
@@ -439,7 +448,7 @@ class TestPipelineMechanics:
         p, llm, _, _ = make_planner(retriever=kb_retriever)
         p.execute(system_prompt="S", user_input="Explain.", context=ISSUE_001)
         # No history: exactly the system message and the question.
-        messages = llm.calls[0]
+        messages = llm.calls[-1]
         assert [m.type for m in messages] == ["system", "human"]
         assert "[Conversation History" not in messages[0].content
 

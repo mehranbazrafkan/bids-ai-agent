@@ -5,7 +5,7 @@ from typing import Optional
 from intent import build_intent_classifier
 from kb_retriever import KBRetriever
 from local_chat_model import LocalChatModel
-from planner import Planner
+from planner import SUMMARIZATION_MAX_NEW_TOKENS, Planner
 from prompt_export import render_prompt_log
 from prompts import BIDS_SYSTEM_PROMPT
 from retrieval_factory import build_retriever
@@ -31,6 +31,18 @@ class Agent:
         self.chat_model = LocalChatModel(
             llm=self.llm.llm,
             model_name=self.config.llm.model_name,
+            prompt_stage="final",
+        )
+        # Stage A: same backend, short deterministic output, its own
+        # prompt-log slot.  The model stays resident; only the prompt and
+        # token budget differ.
+        self.summarizer_model = LocalChatModel(
+            llm=self.llm.llm,
+            model_name=self.config.llm.model_name,
+            prompt_stage="summarization",
+            max_new_tokens=SUMMARIZATION_MAX_NEW_TOKENS,
+            temperature=0.0,
+            do_sample=False,
         )
         self.retriever = build_retriever(self.config.retrieval)
         # The LangChain facade over the same knowledge base: the planner
@@ -51,7 +63,9 @@ class Agent:
             llm=self.chat_model,
             retriever=self.kb_retriever,
             tools=self.tools,
-            intent_classifier=self.intent_classifier)
+            intent_classifier=self.intent_classifier,
+            summarizer=self.summarizer_model,
+        )
 
     def _system_prompt(self) -> str:
         """The instructions configured for this agent, or the built-in ones."""

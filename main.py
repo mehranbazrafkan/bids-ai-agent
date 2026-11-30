@@ -300,6 +300,11 @@ def predict():
         # shows, so its output is the final text -- otherwise "Show full
         # data" and the answer it explains would disagree.
         record["output"] = str(result.response or "")
+        final_stage = (record.get("stages") or {}).get("final")
+        if isinstance(final_stage, dict):
+            # Keep the stage detail truthful too: it is the model's draft,
+            # which may differ from the gated answer above.
+            final_stage.setdefault("draft_output", final_stage.get("output"))
         # The load is part of how the answer was produced: a cold first
         # answer is slow for this reason and for generation. It travels
         # with the record (the app's "Show full data"), not with the
@@ -328,8 +333,9 @@ def build_prompt():
     The desktop app's dataset export calls this once per validation
     finding to write the request side of every error and warning. It
     runs the same intent decision, retrieval and prompt rendering as
-    ``/predict`` — so the system prompt carries the real retrieved BIDS
-    knowledge, issue context, dataset structure and file digest — and
+    ``/predict`` — so the summarization prompt carries the real retrieved
+    BIDS knowledge, issue context, dataset structure and file digest, while
+    the final prompt carries the summary placeholder and answer rules — and
     stops before the model call. No checkpoint is read and no answer is
     produced; that is what makes exporting a whole dataset cheap.
 
@@ -364,10 +370,9 @@ def build_prompt_log():
     generated output. The desktop app calls it once per error and warning
     and writes the response to one ``.log`` file per finding.
 
-    The body is the same as ``/prompt``. The text starts with a
-    ``[System prompt]`` section containing the complete system message and
-    finishes with the ``[User prompt]`` section; there is deliberately no
-    ``[Agent output]`` section.
+    The body is the same as ``/prompt``. A two-stage record starts with the
+    summarization system and user prompts, then the final system and user
+    prompts; there is deliberately no ``[Agent output]`` section.
     """
     data = request.get_json(force=True)
     if not data or "user_input" not in data or "context" not in data:

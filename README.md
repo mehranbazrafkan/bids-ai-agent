@@ -29,12 +29,17 @@ User Input (no issue context)
 ```
 
 - **Pipeline** — the explain / fix / unclear-with-context paths run as an
-  explicit LCEL graph in `planner.py` (`langchain-core` orchestrates; it
-  does not decide anything): a `RunnableBranch` selects the intent lane and
-  sets the truthful prompt banners → `bids_evidence` (retrieval + system-half
-  rendering, deterministic) → a `RunnableParallel` runs `BIDS_PROMPT | llm`
-  while retaining the prepared state → `bids_result` (deterministic contract
-  check, repair/fallback, and the honest `PlannerResult` metadata). The
+  explicit two-stage LCEL graph in `planner.py` (`langchain-core` orchestrates;
+  it does not decide anything): a `RunnableBranch` selects the intent lane and
+  sets the truthful prompt banners → `bids_evidence` (retrieval + Stage A
+  rendering, deterministic) → `bids_summarize` runs `SUMMARIZATION_PROMPT |
+  summarizer` (its own short system prompt; it sees the issue, dataset/file
+  evidence, retrieved records, retrieval note and question) →
+  `bids_final_prompt` renders Stage B from the main system prompt, the summary,
+  the grounding rules and the answer checklist → `bids_answer` runs
+  `BIDS_PROMPT | llm` → `bids_result` (deterministic contract check,
+  repair/fallback, and the honest `PlannerResult` metadata). Raw issue, file,
+  retrieval and retrieval-note sections are not re-sent to the final stage. The
   clarification shortcut (unclear + no issue context) returns before the
   pipeline — no LLM call on an ungrounded answer. A `StepLogger` callback
   (`observability.py`) records every step's name and duration to the
@@ -199,11 +204,11 @@ The **most recent** request is recorded in memory and returned by
 
 | Field | Type | Description |
 |---|---|---|
-| `log` | object? | The full record of this exchange: `system_prompt` (exactly as the planner assembled it — issue context, dataset structure, file digest, retrieved knowledge, any conversation-history section), `user_prompt` (the question the user actually asked) and `output` (the answer the app shows — the model's draft after the quality gate, which can repair it or substitute the grounded template). `null` when no model call was made (the clarification shortcut). |
+| `log` | object? | The full record of this exchange: top-level `system_prompt` (the final answer-writing prompt: main instructions, the summary, grounding rules, any conversation-history section, checklist), `user_prompt`, and `output` (the answer the app shows — after the quality gate, which can repair the draft or substitute the grounded template). `stages.summarization` and `stages.final` hold each call's prompts, output, model, tokens and seconds. `null` when no model call was made (the clarification shortcut). |
 | `model` | string | The checkpoint that wrote the answer |
-| `prompt_tokens` | int? | Tokens handed to the model |
-| `generated_tokens` | int? | Tokens the model produced |
-| `generation_seconds` | float? | Wall-clock seconds of the whole generation |
+| `prompt_tokens` | int? | Tokens handed to the model across both calls |
+| `generated_tokens` | int? | Tokens the model produced across both calls |
+| `generation_seconds` | float? | Wall-clock seconds of both calls |
 | `model_load_seconds` | float | Seconds spent reading the checkpoint before generation began; `0.0` when it was already in memory |
 
 Each request reports its own record; the agent saves no chat turns
@@ -216,10 +221,11 @@ Settings → AI Agent also exports the request side of a whole validation
 report: "Save prompt logs for all warnings and errors" calls
 `POST /prompt/log` once per error and warning and writes one UTF-8 `.log`
 file per finding (plus a manifest) into a timestamped `full-data` folder
-inside the chat-log path. Nothing is generated — each file holds the full
-system prompt, the user prompt and the retrieval outcome a real question
-would carry — which makes the files usable as fine-tuning input and as a
-view of where the knowledge base helped.
+inside the chat-log path. Nothing is generated — each file holds the
+summarization system/user prompts (with the full evidence) and the final
+system/user prompts (with an explicit summary placeholder) — which makes the
+files usable as fine-tuning input and as a view of where the knowledge base
+helped.
 
 ---
 
@@ -355,8 +361,9 @@ not.
 
 | Field | Type | Description |
 |---|---|---|
-| `system_prompt` | string | The exact system half `/predict` would use, including the retrieved knowledge and every evidence section |
+| `system_prompt` | string | The final system half `/predict` would use: main instructions, the summary placeholder, grounding rules and checklist |
 | `user_prompt` | string | The question, unchanged |
+| `summarization` | object | `system_prompt` and `user_prompt` for Stage A, including the retrieved knowledge and every evidence section |
 | `intent` | string | The intent the request would run with |
 | `classification_source` | string | How that intent was decided (as in `/predict`) |
 | `prompt_available` | bool | `false` when `/predict` would take the clarification shortcut instead of building a prompt |
@@ -373,12 +380,13 @@ curl -X POST http://localhost:8000/prompt -H "Content-Type: application/json" -d
 
 #### `POST /prompt/log` — the same prompt as a readable file
 
-Accepts the same body and returns `text/plain` instead of JSON. The text
-starts with `[System prompt]`, holds the complete system message (the
-instructions and every evidence section), and ends with `[User prompt]`.
-There is deliberately no `[Agent output]` section: this is the request side
-of a fine-tuning pair. The desktop app writes one file per finding as
-`<finding>.log` inside its timestamped export folder.
+Accepts the same body and returns `text/plain` instead of JSON. A two-stage
+record starts with `[Summarization system prompt]` and
+`[Summarization user prompt]` (the complete evidence), then
+`[System prompt]` and `[User prompt]` for the final stage (with an explicit
+summary placeholder). There is deliberately no `[Agent output]` section:
+this is the request side of a fine-tuning pair. The desktop app writes one
+file per finding as `<finding>.log` inside its timestamped export folder.
 
 ```bash
 curl -X POST http://localhost:8000/prompt/log -H "Content-Type: application/json" -d "{\"user_input\": \"Explain this error to me.\", \"context\": {\"severity\": \"err\", \"rule_id\": \"JSON_SCHEMA_VALIDATION_ERROR\", \"message\": \"ReferencesAndLinks must be array\", \"field\": \"ReferencesAndLinks\"}}"
@@ -732,13 +740,10 @@ dataset `tests/data/intent_eval.jsonl`.
 ## Running Tests
 
 ```bash
-pytest tests/ -v              # default: fast tests only (slow are deselected)
-pytest -m slow                # tests that load the real LLM / Laya checkpoint
-pytest tests/ -v -m "not slow" # explicit form of the default
+pytest tests/ -v
 ```
 
-The `slow` marker is configured in `pytest.ini` (`addopts = -m "not
-slow"`); slow tests load real models and take minutes. All API, planner,
+The test suite never loads the LLM or Laya: all API, planner,
 lexical/embedding retrieval, intent-routing, prompt, pipeline and adapter
 tests are mocked (the embedding tests use a deterministic fake encoder) and
 run without any model download or GPU. The prompt wording and section layout
@@ -868,7 +873,7 @@ python eval_quality.py --replay responses.json --min-score 0.9
 `baseline_scores.json` is the starting point: **50.0%** overall, with
 `contract_clean 0/4`, `declares_unknown 0/4`, and one fabrication. The target
 is **≥ 90% on every criterion, zero fabrications, and `fallback_used = false`**
-for every scenario in the slow suite — the last condition is what forces the
+for every scenario in the live quality set — the last condition is what forces the
 model itself to conform instead of letting the safety net answer. The audit
 currently reports **0 retrieval misses and 0 missing contracts** across the
 36 findings. Manager rules are documented when the KB carries a

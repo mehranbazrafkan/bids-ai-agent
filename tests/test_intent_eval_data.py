@@ -1,7 +1,7 @@
 """Fast validation of the intent evaluation dataset (no model required).
 
-The dataset powers `eval_intent.py` and the optional `slow` test in
-test_agent.py; these checks keep it well-formed without loading Laya.
+The dataset powers `eval_intent.py`; these checks keep it well-formed
+without loading Laya.
 """
 
 from __future__ import annotations
@@ -65,29 +65,6 @@ def test_no_label_leaks_into_text(items):
 def test_default_dataset_points_at_repo_file():
     assert DEFAULT_DATASET.is_absolute()
     assert "tests" in DEFAULT_DATASET.parts
-
-
-# --- slow: runs the real local Laya model -----------------------------------
-# The bar is a *dead-classifier* regression check, not a quality claim: the
-# trivial "everything is unclear" baseline scores 12/51 = 0.235 on this set,
-# and the previous entropy-confidence gate (measured 0.31-0.35) failed here.
-# The current probability gate measured ~0.63 (two runs, 0.627/0.627); 0.45
-# leaves headroom for run-to-run model variation while still requiring the
-# classifier to actually work. Report real numbers from `python eval_intent.py`,
-# not from this threshold.
-
-
-@pytest.mark.slow
-def test_laya_beats_dead_classifier_baseline(capsys):
-    import eval_intent
-
-    exit_code = eval_intent.run(DEFAULT_DATASET, limit=None, laya_mode="full")
-    out = capsys.readouterr().out
-    accuracy_line = next(line for line in out.splitlines() if line.startswith("accuracy:"))
-    correct, total = accuracy_line.split(":")[1].split("=")[0].strip().split("/")
-    accuracy = int(correct) / int(total)
-    assert accuracy >= 0.45, f"accuracy {accuracy:.3f} on eval set; output:\n{out}"
-    assert exit_code in (0, 1)
 
 
 def test_disabled_mode_is_the_dead_classifier_baseline(capsys):

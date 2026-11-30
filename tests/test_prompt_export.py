@@ -25,6 +25,25 @@ def test_renders_the_system_prompt_then_the_user_prompt():
     )
 
 
+def test_renders_both_stages_in_execution_order():
+    text = render_prompt_log({
+        "system_prompt": "System: FINAL",
+        "user_prompt": "Explain this error to me.",
+        "summarization": {
+            "system_prompt": "SUMMARY SYSTEM",
+            "user_prompt": "Explain this error to me.",
+        },
+    })
+
+    assert text.startswith("[Summarization system prompt]\n")
+    assert text.index("[Summarization system prompt]") < text.index(
+        "[Summarization user prompt]"
+    ) < text.index("[System prompt]") < text.index("[User prompt]")
+    assert "SUMMARY SYSTEM" in text
+    assert "System: FINAL" in text
+    assert "[Agent output]" not in text
+
+
 def test_has_no_output_section():
     text = render_prompt_log({
         "system_prompt": "S",

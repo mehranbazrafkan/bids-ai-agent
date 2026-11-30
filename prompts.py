@@ -75,6 +75,32 @@ REJECTION_INSTRUCTION = (
     "they do not apply."
 )
 
+#: The summarization agent's own, deliberately short system prompt.  It is
+#: *not* the main answer-writing system prompt: that one belongs to the final
+#: stage, after the evidence has been condensed.  Keeping this instruction
+#: short is the point of the split — the summarizer's only job is to carry
+#: evidence forward faithfully, not to answer the user.
+SUMMARIZATION_SYSTEM_PROMPT = (
+    "You are the evidence summarizer for a BIDS validation assistant. "
+    "Read the issue, dataset/file evidence, retrieved records, and retrieval "
+    "note below. Produce a compact, faithful summary for the answer-writing "
+    "agent. Preserve the issue's exact wording, field/path names, versions, "
+    "quoted values, record IDs, and each record's role (direct, supporting, "
+    "background, or inapplicable). State when no direct record exists. Do not "
+    "invent, infer, or recommend anything, do not upgrade a validator or "
+    "BIDS-Manager check into a BIDS requirement, and do not answer the user. "
+    "Return only the summary."
+)
+
+#: Shown in an exported prompt where the summarization agent's live output
+#: would be inserted.  Prompt export never runs a model, so no real summary
+#: exists at export time.
+SUMMARY_PLACEHOLDER = (
+    "[Summarization output]\n"
+    "The summarization agent's output is generated at request time and "
+    "inserted here before the final answer is produced."
+)
+
 
 def _evidence_class(assessment: Any) -> str:
     """The grounding class, with a fallback for older assessment doubles."""
@@ -139,13 +165,16 @@ def evidence_summary(retrieval: Any) -> str:
 
 
 def retrieval_note(retrieval: Any) -> str:
-    """How the model must treat each grounding class of the evidence.
+    """How the answer writer must treat each grounding class of the evidence.
 
-    Rendered right after the records themselves so the classification is
-    acted on, not just displayed: supporting records explain a field or
-    constraint but never the rule, background records may never become the
-    issue's definition, and an absence of direct records must be stated
-    rather than papered over with the closest matching document.
+    Rendered in the summarization stage, right after the records themselves,
+    so the classification is acted on, not just displayed: supporting records
+    explain a field or constraint but never the rule, background records may
+    never become the issue's definition, and an absence of direct records must
+    be stated rather than papered over with the closest matching document.
+
+    The summarizer must preserve these distinctions in its output; the final
+    answer writer receives the summary, not the raw records.
     """
     classes = [_evidence_class(a) for a in retrieval.assessments]
     direct = [a for a, c in zip(retrieval.assessments, classes) if c == "direct"]
@@ -198,8 +227,18 @@ def retrieval_note(retrieval: Any) -> str:
             "proof: the grounding roles above still decide what each "
             "record may establish."
         )
-    lines.append("")
-    lines.append("[Grounding and Provenance Rules]")
+    return "\n".join(lines)
+
+
+def grounding_rules() -> str:
+    """The provenance rules the *final* answer writer must follow.
+
+    They belong with the answer, not with the evidence summarizer: the
+    summarizer only condenses what the evidence says, while the answer writer
+    attributes each claim and refuses to promote a validator or manager check
+    into a BIDS requirement.
+    """
+    lines = ["[Grounding and Provenance Rules]"]
     lines.append(
         "- Attribute every factual claim to the source that establishes it: "
         "the BIDS specification/schema (normative), the BIDS Validator "
@@ -233,74 +272,49 @@ def retrieval_note(retrieval: Any) -> str:
 # ---------------------------------------------------------------------------
 
 
-def render_system_content(
-    system_prompt: str,
-    context: str,
-    retrieval: Optional[Any],
-    action_unavailable: bool = False,
-    unclear: bool = False,
-    history: Optional[List[Dict[str, str]]] = None,
-    dataset_structure: Optional[str] = None,
-    file_content: Optional[str] = None,
-    contract: Optional[AnswerContract] = None,
-) -> str:
-    """Assemble the system half of the prompt.
+def issue_section(context: str) -> str:
+    """The finding itself, always presented as data, never instructions."""
+    return f"[Issue / Application Context]\n{context}"
 
-    The system instructions come first. The issue, the dataset around it
-    and the retrieved records are then presented as *data* the model may not
-    treat as instructions. The per-request answer checklist is appended
-    *last*, after every evidence section, so it is the final thing the model
-    reads before composing its answer.
 
-    The conversation appears twice on purpose: as real chat turns (see
-    :data:`BIDS_PROMPT`) *and* as a section here. The chat turns are what
-    keeps a re-asked question from reading as a fresh start; the section
-    keeps what was said in view while the answer is composed, for models
-    that weight system text more heavily than their own earlier messages.
-    Both render the same turns, so this function must not invent a second
-    version of them.
+def dataset_structure_section(dataset_structure: Optional[str]) -> Optional[str]:
+    """The optional condensed tree, omitted entirely when absent."""
+    if not dataset_structure:
+        return None
+    return (
+        "[Dataset Structure — condensed tree]\n"
+        "How the dataset around this finding is laid out. A "
+        "summary: folders and files that are not drawn are "
+        "still there.\n"
+        f"{dataset_structure}"
+    )
 
-    ``dataset_structure`` and ``file_content`` are pre-compiled by the
-    client — a condensed tree and a file digest — and are left out
-    entirely when absent, so a finding with no dataset behind it costs no
-    lines here.
 
-    Ported verbatim from ``Planner.build_system_prompt``; the section
-    layout and wording are pinned by the regression tests.
+def file_content_section(file_content: Optional[str]) -> Optional[str]:
+    """The optional compiled file digest, omitted entirely when absent."""
+    if not file_content:
+        return None
+    return (
+        "[File Content — compiled digest]\n"
+        "What is in the file the finding is about, compiled "
+        "rather than copied whole.\n"
+        f"{file_content}"
+    )
+
+
+def retrieved_knowledge_section(retrieval: Optional[Any]) -> str:
+    """The retrieved records, evidence counts and explicit miss state.
+
+    The retrieval note is deliberately *not* appended here: it is its own
+    section so the summarization stage can receive it separately, and so the
+    final stage never re-reads raw records.
     """
-    parts: List[str] = [f"System: {system_prompt}"]
-
-    if action_unavailable:
-        parts.append(ACTION_UNAVAILABLE_SECTION)
-
-    if unclear:
-        parts.append(INTENT_UNCERTAIN_SECTION)
-
-    parts.append(f"[Issue / Application Context]\n{context}")
-
-    if dataset_structure:
-        parts.append(
-            "[Dataset Structure — condensed tree]\n"
-            "How the dataset around this finding is laid out. A "
-            "summary: folders and files that are not drawn are "
-            "still there.\n"
-            f"{dataset_structure}"
-        )
-
-    if file_content:
-        parts.append(
-            "[File Content — compiled digest]\n"
-            "What is in the file the finding is about, compiled "
-            "rather than copied whole.\n"
-            f"{file_content}"
-        )
-
     if retrieval is None:
-        parts.append(
+        return (
             "[Retrieved BIDS Knowledge]\n"
             "No retrieval was performed (no issue context provided)."
         )
-    elif not retrieval.found:
+    if not retrieval.found:
         section = (
             "[Retrieved BIDS Knowledge]\n"
             "No relevant knowledge-base record was found for this "
@@ -314,39 +328,182 @@ def render_system_content(
                 "\n\n" + retrieval.rejection_text + "\n"
                 + REJECTION_INSTRUCTION
             )
-        parts.append(section)
+        return section
+    return (
+        "[Retrieved BIDS Knowledge]\n"
+        f"{evidence_summary(retrieval)}\n\n"
+        f"{retrieval.text}"
+    )
+
+
+def quarantine_section(retrieval: Optional[Any]) -> Optional[str]:
+    """Records retrieved by overlap but excluded by their own selectors."""
+    if retrieval is None or not retrieval.found or not retrieval.rejection_text:
+        return None
+    return (
+        "[Retrieved Records — Not Applicable]\n"
+        f"{retrieval.rejection_text}\n{REJECTION_INSTRUCTION}"
+    )
+
+
+def history_section(
+    history: Optional[List[Dict[str, str]]],
+) -> Optional[str]:
+    """The earlier turns, duplicated from the chat messages on purpose."""
+    if not history:
+        return None
+    rendered = "\n\n".join(
+        f"{str(turn.get('role') or '').capitalize()}: "
+        f"{turn.get('content')}"
+        for turn in history
+    )
+    return (
+        "[Conversation History — earlier turns of this same "
+        "conversation]\n"
+        "Repeated from the chat messages; it is one "
+        "conversation, not two.\n"
+        f"{rendered}"
+    )
+
+
+def _checklist_section(contract: Optional[AnswerContract]) -> Optional[str]:
+    if contract is None or not contract.is_actionable:
+        return None
+    # Last, so the model checks its draft against the deterministic
+    # obligations immediately before answering.
+    return render_contract(contract)
+
+
+def render_summarization_content(
+    context: str,
+    retrieval: Optional[Any],
+    dataset_structure: Optional[str] = None,
+    file_content: Optional[str] = None,
+) -> str:
+    """Assemble Stage A — the evidence the summarization agent receives.
+
+    This is the only place raw issue, dataset and retrieval content appears
+    in the two-stage pipeline.  The summary prompt is the separate, short
+    :data:`SUMMARIZATION_SYSTEM_PROMPT`; the main answer-writing system prompt
+    is intentionally absent here.
+    """
+    parts: List[str] = [SUMMARIZATION_SYSTEM_PROMPT]
+    parts.append(issue_section(context))
+    dataset = dataset_structure_section(dataset_structure)
+    if dataset:
+        parts.append(dataset)
+    file_part = file_content_section(file_content)
+    if file_part:
+        parts.append(file_part)
+    parts.append(retrieved_knowledge_section(retrieval))
+    if retrieval is not None and getattr(retrieval, "found", False):
+        parts.append(retrieval_note(retrieval))
+    quarantine = quarantine_section(retrieval)
+    if quarantine:
+        parts.append(quarantine)
+    return "\n\n".join(parts)
+
+
+def render_final_content(
+    system_prompt: str,
+    summary: str,
+    action_unavailable: bool = False,
+    unclear: bool = False,
+    history: Optional[List[Dict[str, str]]] = None,
+    contract: Optional[AnswerContract] = None,
+) -> str:
+    """Assemble Stage B — the final answer writer's system content.
+
+    It receives the main system prompt, the summarizer's output, the
+    grounding/provenance rules and the answer checklist.  The raw issue,
+    file digest, retrieved records and retrieval note are *not* included:
+    they belong to Stage A.
+    """
+    parts: List[str] = [f"System: {system_prompt}"]
+
+    if action_unavailable:
+        parts.append(ACTION_UNAVAILABLE_SECTION)
+
+    if unclear:
+        parts.append(INTENT_UNCERTAIN_SECTION)
+
+    parts.append(
+        "[Summarized Evidence]\n"
+        f"{str(summary or '').strip() or '(No summary was produced.)'}"
+    )
+    parts.append(grounding_rules())
+
+    history_part = history_section(history)
+    if history_part:
+        parts.append(history_part)
+
+    checklist = _checklist_section(contract)
+    if checklist:
+        parts.append(checklist)
+
+    return "\n\n".join(parts)
+
+
+def render_system_content(
+    system_prompt: str,
+    context: str,
+    retrieval: Optional[Any],
+    action_unavailable: bool = False,
+    unclear: bool = False,
+    history: Optional[List[Dict[str, str]]] = None,
+    dataset_structure: Optional[str] = None,
+    file_content: Optional[str] = None,
+    contract: Optional[AnswerContract] = None,
+) -> str:
+    """Assemble the legacy single-stage system half of the prompt.
+
+    Kept as a public compatibility surface for benchmarks and callers that
+    still build one prompt.  The production pipeline now uses
+    :func:`render_summarization_content` and :func:`render_final_content`;
+    this function renders the old layout so existing pinned prompt tests keep
+    their meaning while the two-stage path is migrated.
+    """
+    parts: List[str] = [f"System: {system_prompt}"]
+
+    if action_unavailable:
+        parts.append(ACTION_UNAVAILABLE_SECTION)
+
+    if unclear:
+        parts.append(INTENT_UNCERTAIN_SECTION)
+
+    parts.append(issue_section(context))
+
+    dataset = dataset_structure_section(dataset_structure)
+    if dataset:
+        parts.append(dataset)
+
+    file_part = file_content_section(file_content)
+    if file_part:
+        parts.append(file_part)
+
+    knowledge = retrieved_knowledge_section(retrieval)
+    if retrieval is not None and getattr(retrieval, "found", False):
+        # The old monolithic prompt embedded the note (and the grounding
+        # rules) directly after the records.  The split keeps that exact
+        # ordering for compatibility.
+        parts.append(
+            f"{knowledge}\n\n{retrieval_note(retrieval)}\n\n"
+            f"{grounding_rules()}"
+        )
     else:
-        parts.append(
-            "[Retrieved BIDS Knowledge]\n"
-            f"{evidence_summary(retrieval)}\n\n"
-            f"{retrieval.text}\n\n{retrieval_note(retrieval)}"
-        )
-        if retrieval.rejection_text:
-            parts.append(
-                "[Retrieved Records — Not Applicable]\n"
-                f"{retrieval.rejection_text}\n{REJECTION_INSTRUCTION}"
-            )
+        parts.append(knowledge)
 
-    if history:
-        # The same turns that travel as chat messages, rendered here as
-        # well: see the docstring above.
-        rendered = "\n\n".join(
-            f"{str(turn.get('role') or '').capitalize()}: "
-            f"{turn.get('content')}"
-            for turn in history
-        )
-        parts.append(
-            "[Conversation History — earlier turns of this same "
-            "conversation]\n"
-            "Repeated from the chat messages; it is one "
-            "conversation, not two.\n"
-            f"{rendered}"
-        )
+    quarantine = quarantine_section(retrieval)
+    if quarantine:
+        parts.append(quarantine)
 
-    if contract is not None and contract.is_actionable:
-        # Last, so the model checks its draft against the deterministic
-        # obligations immediately before answering.
-        parts.append(render_contract(contract))
+    history_part = history_section(history)
+    if history_part:
+        parts.append(history_part)
+
+    checklist = _checklist_section(contract)
+    if checklist:
+        parts.append(checklist)
 
     return "\n\n".join(parts)
 
@@ -383,9 +540,19 @@ def to_chat_history(history: Optional[List[Dict[str, str]]]) -> List[Any]:
 # The BIDS chat prompt
 # ---------------------------------------------------------------------------
 
-#: The conversation shape of one BIDS request: the assembled system
-#: message (instructions + all evidence sections), the earlier turns as
-#: real chat messages, then the user's current question.
+#: Stage A: the summarizer sees its own short system prompt plus the raw
+#: evidence, and the user's question as focus.  There is no chat history
+#: here; the final stage owns the conversation.
+SUMMARIZATION_PROMPT = ChatPromptTemplate.from_messages(
+    [
+        ("system", "{system_content}"),
+        ("human", "{user_input}"),
+    ]
+)
+
+#: Stage B: the conversation shape of one BIDS request — the assembled final
+#: system message (main instructions + summary + rules + checklist), the
+#: earlier turns as real chat messages, then the user's current question.
 BIDS_PROMPT = ChatPromptTemplate.from_messages(
     [
         ("system", "{system_content}"),
