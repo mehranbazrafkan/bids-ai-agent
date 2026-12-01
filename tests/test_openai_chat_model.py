@@ -135,6 +135,26 @@ def test_a_full_chat_completions_url_is_not_doubled(monkeypatch):
     assert seen["url"] == "https://example.test/v1/chat/completions"
 
 
+def test_academic_cloud_trailing_slash_reaches_the_right_route(monkeypatch):
+    seen = {}
+
+    def fake_urlopen(request, timeout):
+        seen["url"] = request.full_url
+        return FakeResponse({
+            "choices": [{"message": {"content": "ok"}}],
+        })
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+
+    _model(
+        base_url="https://chat-ai.academiccloud.de/v1/",
+    )._generate([HumanMessage(content="Q")])
+
+    assert seen["url"] == (
+        "https://chat-ai.academiccloud.de/v1/chat/completions"
+    )
+
+
 def test_a_content_part_list_is_joined(monkeypatch):
     monkeypatch.setattr(
         urllib.request, "urlopen",
@@ -153,6 +173,107 @@ def test_a_content_part_list_is_joined(monkeypatch):
     result = _model()._generate([HumanMessage(content="Q")])
 
     assert result.generations[0].message.content == "first second"
+
+
+def test_reasoning_content_is_the_answer_when_content_is_empty(monkeypatch):
+    """DeepSeek V4 returns a reasoning-only turn with ``content`` blank."""
+    monkeypatch.setattr(
+        urllib.request, "urlopen",
+        lambda request, timeout: FakeResponse({
+            "choices": [{
+                "message": {
+                    "content": "   ",
+                    "reasoning_content": "The finding means the TR is missing.",
+                },
+                "finish_reason": "stop",
+            }],
+        }),
+    )
+    prompt_log.reset()
+
+    result = _model()._generate([HumanMessage(content="Q")])
+
+    assert result.generations[0].message.content == (
+        "The finding means the TR is missing."
+    )
+    assert prompt_log.snapshot()["stages"]["final"]["output"] == (
+        "The finding means the TR is missing."
+    )
+
+
+def test_a_plain_reasoning_field_is_also_accepted(monkeypatch):
+    monkeypatch.setattr(
+        urllib.request, "urlopen",
+        lambda request, timeout: FakeResponse({
+            "choices": [{
+                "message": {
+                    "content": "",
+                    "reasoning": "A usable answer.",
+                },
+                "finish_reason": "stop",
+            }],
+        }),
+    )
+
+    result = _model()._generate([HumanMessage(content="Q")])
+
+    assert result.generations[0].message.content == "A usable answer."
+
+
+def test_a_truncated_reasoning_turn_is_retried_with_more_room(monkeypatch):
+    calls: list[dict] = []
+    replies = [
+        FakeResponse({
+            "choices": [{
+                "message": {
+                    "content": "",
+                    "reasoning_content": "partial thinking",
+                },
+                "finish_reason": "length",
+            }],
+        }),
+        FakeResponse({
+            "choices": [{
+                "message": {"content": "finished answer"},
+                "finish_reason": "stop",
+            }],
+        }),
+    ]
+
+    def fake_urlopen(request, timeout):
+        calls.append(json.loads(request.data.decode("utf-8")))
+        return replies.pop(0)
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+
+    result = _model()._generate([HumanMessage(content="Q")])
+
+    assert result.generations[0].message.content == "finished answer"
+    assert len(calls) == 2
+    assert calls[0]["max_tokens"] == 123
+    assert calls[1]["max_tokens"] == 246
+
+
+def test_a_persistently_empty_answer_lists_what_was_tried(monkeypatch):
+    calls: list[dict] = []
+
+    def fake_urlopen(request, timeout):
+        calls.append(json.loads(request.data.decode("utf-8")))
+        return FakeResponse({
+            "choices": [{
+                "message": {"content": ""},
+                "finish_reason": "stop",
+            }],
+            "usage": {"completion_tokens": 0},
+        })
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+
+    with pytest.raises(RuntimeError, match="finish_reason='stop'"):
+        _model()._generate([HumanMessage(content="Q")])
+
+    assert len(calls) == 3
+    assert [call["max_tokens"] for call in calls] == [123, 246, 492]
 
 
 def test_no_choices_is_a_clear_error(monkeypatch):
@@ -258,5 +379,9 @@ def test_agent_uses_the_remote_provider_for_both_stages(monkeypatch):
     assert built.chat_model.max_new_tokens == 777
     assert built.summarizer_model.prompt_stage == "summarization"
     assert built.summarizer_model.temperature == 0.0
+    # The planner receives both remote adapters; Stage A is not silently
+    # left on the local backend when the provider is remote.
+    assert built.planner.llm is built.chat_model
+    assert built.planner.summarizer is built.summarizer_model
     # The legacy flat entry point is the same backend, not a local client.
     assert built.llm is built.chat_model

@@ -17,6 +17,15 @@ Prompt logging matters here too.  A remote call must record the same two
 stages (summarization and final) that a local call does, with the token
 counts the server reports, or the AI explainer's prompt log would silently
 lose half the picture when the provider changes.
+
+Reasoning models need one extra rule.  DeepSeek V4 (one of Academic
+Cloud's models) puts its answer in ``message.reasoning_content`` and can
+leave ``message.content`` empty or whitespace when the whole response was
+reasoning.  Some compatible gateways use a plain ``reasoning`` field.
+This adapter promotes that field only when the normal content is blank,
+and otherwise keeps it out of the answer.  If a response was cut off
+before either field had text, the request is retried with a larger token
+budget - the same symptom otherwise looks like a random empty answer.
 """
 
 from __future__ import annotations
@@ -38,6 +47,13 @@ from langchain_core.messages import (
     SystemMessage,
 )
 from langchain_core.outputs import ChatGeneration, ChatResult
+
+#: How many additional times an empty response is retried.  Two retries
+#: mean at most three requests, so a broken endpoint still fails quickly.
+_EMPTY_ANSWER_RETRIES = 2
+#: Ceiling for the retry's token budget.  It only rises after a response
+#: produced no text; ordinary requests keep the configured budget.
+_MAX_RETRY_TOKENS = 4096
 
 
 def _as_text(content: Any) -> str:
@@ -127,21 +143,14 @@ class OpenAICompatibleChatModel(BaseChatModel):
 
         prompt_log.begin(system_text, user_prompt, stage=self.prompt_stage)
         started = time.perf_counter()
-        data = self._post(
-            self._messages(system_text, history, user_prompt),
-            max_tokens=self.max_new_tokens,
-            temperature=self.temperature,
-            stop=stop,
+        answer, prompt_tokens, generated_tokens, finish_reason = (
+            self._request_with_recovery(
+                self._messages(system_text, history, user_prompt),
+                max_tokens=self.max_new_tokens,
+                temperature=self.temperature,
+                stop=stop,
+            )
         )
-        answer, prompt_tokens, generated_tokens = self._read_answer(data)
-        usage = data.get("usage") if isinstance(data, dict) else None
-        if isinstance(usage, dict):
-            prompt_tokens = self._integer(
-                usage.get("prompt_tokens"), prompt_tokens,
-            )
-            generated_tokens = self._integer(
-                usage.get("completion_tokens"), generated_tokens,
-            )
         prompt_log.record_generation(
             answer,
             model=self.model_name,
@@ -152,7 +161,10 @@ class OpenAICompatibleChatModel(BaseChatModel):
         )
         generation = ChatGeneration(
             message=AIMessage(content=answer),
-            generation_info={"model": self.model_name},
+            generation_info={
+                "model": self.model_name,
+                "finish_reason": finish_reason,
+            },
         )
         return ChatResult(generations=[generation])
 
@@ -308,8 +320,85 @@ class OpenAICompatibleChatModel(BaseChatModel):
                 return str(parsed["message"])
         return raw[:400] or str(exc.reason or exc)
 
+    def _request_with_recovery(
+        self,
+        messages: Sequence[dict[str, str]],
+        *,
+        max_tokens: int,
+        temperature: float | None,
+        stop: list[str] | None,
+    ) -> tuple[str, int | None, int | None, str]:
+        """One generation, retrying the empty-answer failure mode.
+
+        A reasoning model can spend the whole budget before writing
+        ``content``.  Retrying with double the budget is bounded and turns
+        that into an answer instead of a random-looking error.  When the
+        provider supplies only ``reasoning_content``/``reasoning``, the
+        text is promoted: for DeepSeek V4 that is where the response
+        lives, and returning nothing would be less truthful than returning
+        what the model wrote.
+        """
+        budget = max(1, int(max_tokens))
+        last_finish = ""
+        last_prompt_tokens: int | None = None
+        last_generated_tokens: int | None = None
+        last_reasoning = ""
+
+        for attempt in range(_EMPTY_ANSWER_RETRIES + 1):
+            data = self._post(
+                messages,
+                max_tokens=budget,
+                temperature=temperature,
+                stop=stop,
+            )
+            answer, reasoning, finish_reason = self._answer_parts(data)
+            prompt_tokens, generated_tokens = self._usage_tokens(data)
+            last_finish = finish_reason
+            last_prompt_tokens = prompt_tokens
+            last_generated_tokens = generated_tokens
+            if reasoning:
+                last_reasoning = reasoning
+
+            if answer:
+                return (
+                    answer, prompt_tokens, generated_tokens, finish_reason,
+                )
+
+            # ``content`` empty with a non-truncated reasoning field is how
+            # DeepSeek V4 reports a reasoning-only terminal turn.  A
+            # truncated one is retried first so the final text has room to
+            # appear.
+            if reasoning and finish_reason != "length":
+                return (
+                    reasoning, prompt_tokens, generated_tokens, finish_reason,
+                )
+
+            if attempt < _EMPTY_ANSWER_RETRIES:
+                budget = min(_MAX_RETRY_TOKENS, max(budget + 1, budget * 2))
+                continue
+
+        if last_reasoning:
+            return (
+                last_reasoning,
+                last_prompt_tokens,
+                last_generated_tokens,
+                last_finish,
+            )
+
+        reason = last_finish or "unknown"
+        raise RuntimeError(
+            "The AI provider returned choices with no text after "
+            f"{_EMPTY_ANSWER_RETRIES + 1} attempts "
+            f"(model {self.model_name!r}, finish_reason={reason!r}, "
+            f"completion_tokens={last_generated_tokens!r}). "
+            "If this is a reasoning model, choose a non-thinking model or "
+            "increase the answer length; otherwise check that the base URL "
+            "points at a chat-completions endpoint."
+        )
+
     @staticmethod
-    def _read_answer(data: dict) -> tuple[str, int | None, int | None]:
+    def _answer_parts(data: dict) -> tuple[str, str, str]:
+        """Return ``(content, reasoning_fallback, finish_reason)``."""
         choices = data.get("choices")
         if not isinstance(choices, list) or not choices:
             raise RuntimeError(
@@ -318,24 +407,29 @@ class OpenAICompatibleChatModel(BaseChatModel):
             )
         first = choices[0] if isinstance(choices[0], dict) else {}
         message = first.get("message") if isinstance(first, dict) else {}
-        content = message.get("content") if isinstance(message, dict) else None
-        answer = _response_text(content).strip()
-        if not answer:
-            raise RuntimeError(
-                "The AI provider returned an empty answer. Check the model "
-                "name and whether the endpoint supports chat completions."
-            )
+        if not isinstance(message, dict):
+            message = {}
+        answer = _response_text(message.get("content")).strip()
+        reasoning = ""
+        for key in ("reasoning_content", "reasoning"):
+            value = message.get(key)
+            if isinstance(value, str) and value.strip():
+                reasoning = value.strip()
+                break
+        finish_reason = str(first.get("finish_reason") or "").strip().lower()
+        return answer, reasoning, finish_reason
+
+    @staticmethod
+    def _usage_tokens(data: dict) -> tuple[int | None, int | None]:
         usage = data.get("usage") if isinstance(data, dict) else None
-        prompt_tokens = None
-        generated_tokens = None
-        if isinstance(usage, dict):
-            prompt_tokens = OpenAICompatibleChatModel._integer(
-                usage.get("prompt_tokens"), None,
-            )
-            generated_tokens = OpenAICompatibleChatModel._integer(
+        if not isinstance(usage, dict):
+            return None, None
+        return (
+            OpenAICompatibleChatModel._integer(usage.get("prompt_tokens"), None),
+            OpenAICompatibleChatModel._integer(
                 usage.get("completion_tokens"), None,
-            )
-        return answer, prompt_tokens, generated_tokens
+            ),
+        )
 
     @staticmethod
     def _integer(value: Any, fallback: int | None) -> int | None:
@@ -362,12 +456,18 @@ class OpenAICompatibleChatModel(BaseChatModel):
         out of the prompt log, because the router's prompt is not the
         answer the user asked for.
         """
-        data = self._post(
-            self._messages(system_prompt, (), user_prompt),
-            max_tokens=max_new_tokens,
-            temperature=0.0,
+        # A reasoning model needs headroom before its label even with
+        # greedy decoding; the local adapter's 8 tokens are enough there,
+        # but a remote thinking model would otherwise spend them all on
+        # reasoning and return no label.
+        answer, _prompt_tokens, _generated_tokens, _finish_reason = (
+            self._request_with_recovery(
+                self._messages(system_prompt, (), user_prompt),
+                max_tokens=max(32, int(max_new_tokens)),
+                temperature=0.0,
+                stop=None,
+            )
         )
-        answer, _prompt_tokens, _generated_tokens = self._read_answer(data)
         return answer
 
     def generate_response(
