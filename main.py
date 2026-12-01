@@ -323,7 +323,7 @@ def predict():
         "intent": result.intent,
         "execution_status": result.execution_status,
         "classification_source": result.classification_source,
-        "model": record.get("model") or CONFIG.llm.model_name,
+        "model": record.get("model") or CONFIG.llm.active_model_name,
         "prompt_tokens": record.get("prompt_tokens"),
         "generated_tokens": record.get("generated_tokens"),
         "generation_seconds": record.get("generation_seconds"),
@@ -410,6 +410,15 @@ def get_config():
     return jsonify({
         "llm": {
             "model_name": llm.model_name,
+            # Which backend writes the answer, and the model it uses.  The
+            # API key itself is not returned: Settings keeps the only copy
+            # it needs, and a read-back is not the place to leak a secret.
+            "provider": llm.provider,
+            "api_base_url": llm.api_base_url,
+            "api_model": llm.api_model,
+            "api_key_set": bool(str(llm.api_key or "").strip()),
+            "api_timeout": llm.api_timeout,
+            "active_model": llm.active_model_name,
             "max_new_tokens": llm.max_new_tokens,
             "temperature": llm.temperature,
             "top_p": llm.top_p,
@@ -509,9 +518,29 @@ def update_config():
         llm.load_in_4bit,
         llm.device_map,
         llm.torch_dtype,
+        llm.provider,
+        llm.api_base_url,
+        llm.api_key,
+        llm.api_model,
+        llm.api_timeout,
     )
 
     # Update LLM settings
+    if "provider" in data:
+        value = str(data["provider"] or "local").strip().lower()
+        llm.provider = (
+            "openai" if value in ("openai", "openai-compatible") else "local"
+        )
+    if "api_base_url" in data and str(data["api_base_url"] or "").strip():
+        llm.api_base_url = str(data["api_base_url"]).strip()
+    if "api_key" in data:
+        # An empty key is meaningful: it clears a stored secret and is
+        # what a local OpenAI-compatible server without auth expects.
+        llm.api_key = str(data["api_key"] or "").strip()
+    if "api_model" in data:
+        llm.api_model = str(data["api_model"] or "").strip()
+    if "api_timeout" in data and data["api_timeout"] is not None:
+        llm.api_timeout = max(1.0, float(data["api_timeout"]))
     if "model_name" in data:
         llm.model_name = data["model_name"]
     if "max_new_tokens" in data:
@@ -658,6 +687,11 @@ def update_config():
         llm.load_in_4bit,
         llm.device_map,
         llm.torch_dtype,
+        llm.provider,
+        llm.api_base_url,
+        llm.api_key,
+        llm.api_model,
+        llm.api_timeout,
     )
     if after_load != before_load:
         # Drop the cached model now; the next request reloads it with the

@@ -655,6 +655,65 @@ class TestConfig:
         assert isinstance(prompt["include_dataset_structure"], bool)
         assert isinstance(prompt["include_file_content"], bool)
 
+    def test_get_config_describes_the_provider_without_leaking_the_key(
+        self, client,
+    ):
+        llm = client.get("/config").get_json()["llm"]
+
+        assert llm["provider"] in ("local", "openai")
+        assert "api_base_url" in llm
+        assert "api_model" in llm
+        assert isinstance(llm["api_key_set"], bool)
+        assert "api_key" not in llm
+        assert llm["active_model"]
+
+    def test_update_config_switches_the_provider_and_persists_it(
+        self, client, config_path,
+    ):
+        original = client.get("/config").get_json()["llm"]
+
+        resp = client.put("/config", json={
+            "provider": "openai",
+            "api_base_url": "http://127.0.0.1:11434/v1",
+            "api_key": "sk-test",
+            "api_model": "qwen2.5:7b",
+            "api_timeout": 45,
+        })
+
+        assert resp.status_code == 200
+        llm = resp.get_json()["llm"]
+        assert llm["provider"] == "openai"
+        assert llm["api_base_url"] == "http://127.0.0.1:11434/v1"
+        assert llm["api_model"] == "qwen2.5:7b"
+        assert llm["api_timeout"] == 45
+        assert llm["api_key_set"] is True
+        assert llm["active_model"] == "qwen2.5:7b"
+        assert "api_key" not in llm
+        assert config_path.exists()
+        saved = load_config(config_file=config_path)
+        assert saved.llm.provider == "openai"
+        assert saved.llm.api_key == "sk-test"
+
+        client.put("/config", json={
+            "provider": original["provider"],
+            "api_base_url": original["api_base_url"],
+            "api_key": "",
+            "api_model": original["api_model"],
+            "api_timeout": original["api_timeout"],
+        })
+
+    def test_an_unknown_provider_falls_back_to_local(self, client):
+        original = client.get("/config").get_json()["llm"]
+
+        resp = client.put("/config", json={"provider": "telepathy"})
+
+        assert resp.status_code == 200
+        assert resp.get_json()["llm"]["provider"] == "local"
+        client.put("/config", json={
+            "provider": original["provider"],
+            "api_model": original["api_model"],
+        })
+
     def test_update_config_max_new_tokens(self, client):
         resp = client.get("/config")
         original = resp.get_json()["llm"]["max_new_tokens"]

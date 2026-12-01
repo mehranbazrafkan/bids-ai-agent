@@ -13,6 +13,9 @@ def test_defaults():
     cfg = load_config(config_file="__no_such_config__.json")  # force defaults
     assert cfg.llm.model_name == "unsloth/Qwen3-1.7B-unsloth-bnb-4bit"
     assert cfg.llm.max_new_tokens == 512
+    assert cfg.llm.provider == "local"
+    assert cfg.llm.active_model_name == cfg.llm.model_name
+    assert cfg.llm.uses_remote_provider is False
     assert cfg.retrieval.knowledge_base_dir == "./knowledge-base"
     assert cfg.retrieval.min_best_score == 3.0
     assert cfg.retrieval.lazy_raw_content is True
@@ -126,6 +129,11 @@ def test_save_config_round_trips(tmp_path):
     cfg.llm.quantization = "4bit"
     cfg.llm.load_in_4bit = True
     cfg.llm.max_new_tokens = 321
+    cfg.llm.provider = "openai"
+    cfg.llm.api_base_url = "http://127.0.0.1:11434/v1"
+    cfg.llm.api_key = "sk-round-trip"
+    cfg.llm.api_model = "qwen2.5:7b"
+    cfg.llm.api_timeout = 45.0
     cfg.retrieval.default_top_k = 2
     cfg.retrieval.retriever_type = "embedding"
     cfg.retrieval.embedding_model = "test/embedder"
@@ -144,6 +152,12 @@ def test_save_config_round_trips(tmp_path):
     assert reloaded.llm.quantization == "4bit"
     assert reloaded.llm.load_in_4bit is True
     assert reloaded.llm.max_new_tokens == 321
+    assert reloaded.llm.provider == "openai"
+    assert reloaded.llm.api_base_url == "http://127.0.0.1:11434/v1"
+    assert reloaded.llm.api_key == "sk-round-trip"
+    assert reloaded.llm.api_model == "qwen2.5:7b"
+    assert reloaded.llm.api_timeout == pytest.approx(45.0)
+    assert reloaded.llm.active_model_name == "qwen2.5:7b"
     assert reloaded.retrieval.default_top_k == 2
     assert reloaded.retrieval.retriever_type == "embedding"
     assert reloaded.retrieval.embedding_model == "test/embedder"

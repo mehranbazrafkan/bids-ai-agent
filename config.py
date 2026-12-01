@@ -94,6 +94,42 @@ class LLMConfig:
     # config.json keeps doing what it always did.
     quantization: str = "none"
 
+    # ------------------------------------------------------------------
+    # Generation provider
+    # ------------------------------------------------------------------
+    # ``"local"`` runs ``model_name`` above through transformers on this
+    # machine.  ``"openai"`` sends the same prompts to an OpenAI-compatible
+    # ``/chat/completions`` endpoint instead; the local model is then never
+    # loaded.  Both planner stages (summarization and final answer) use the
+    # selected remote model, so one choice describes the whole answer.
+    provider: str = "local"
+    #: Root URL of the compatible API, normally ending in ``/v1``.
+    api_base_url: str = "https://api.openai.com/v1"
+    #: Bearer token.  Empty is valid for a local server that needs none.
+    api_key: str = ""
+    #: Model id the endpoint expects (``gpt-4o-mini``, ``qwen2.5:7b``...).
+    api_model: str = ""
+    #: HTTP timeout for one remote generation.  Kept separate from the
+    #: desktop app's request timeout: the app waits for the agent, the agent
+    #: waits for the provider, and a slow provider must not look like a
+    #: stopped agent.
+    api_timeout: float = 120.0
+
+    @property
+    def uses_remote_provider(self) -> bool:
+        return str(self.provider or "local").strip().lower() in (
+            "openai", "openai-compatible",
+        )
+
+    @property
+    def active_model_name(self) -> str:
+        """The model that actually writes answers for the selected provider."""
+        return (
+            str(self.api_model or "").strip()
+            if self.uses_remote_provider
+            else str(self.model_name or "").strip()
+        )
+
 
 @dataclass
 class RetrievalConfig:

@@ -5,6 +5,7 @@ from typing import Optional
 from intent import build_intent_classifier
 from kb_retriever import KBRetriever
 from local_chat_model import LocalChatModel
+from openai_chat_model import OpenAICompatibleChatModel
 from planner import SUMMARIZATION_MAX_NEW_TOKENS, Planner
 from prompt_export import render_prompt_log
 from prompts import BIDS_SYSTEM_PROMPT
@@ -24,26 +25,46 @@ system_prompt = BIDS_SYSTEM_PROMPT
 class Agent:
     def __init__(self, config: AgentConfig = CONFIG):
         self.config = config
-        # The legacy flat client stays available for call sites that
-        # still use it; the planner itself runs through the LangChain
-        # chat model wrapping the same backend ``LLM`` object.
-        self.llm = LLMClient(config=self.config)
-        self.chat_model = LocalChatModel(
-            llm=self.llm.llm,
-            model_name=self.config.llm.model_name,
-            prompt_stage="final",
-        )
-        # Stage A: same backend, short deterministic output, its own
-        # prompt-log slot.  The model stays resident; only the prompt and
-        # token budget differ.
-        self.summarizer_model = LocalChatModel(
-            llm=self.llm.llm,
-            model_name=self.config.llm.model_name,
-            prompt_stage="summarization",
-            max_new_tokens=SUMMARIZATION_MAX_NEW_TOKENS,
-            temperature=0.0,
-            do_sample=False,
-        )
+        if self.config.llm.uses_remote_provider:
+            # One backend, two adapters: the same remote model writes the
+            # evidence summary and the final answer, exactly as the local
+            # path uses one resident checkpoint for both stages.
+            self.chat_model = self._remote_model(
+                prompt_stage="final",
+                max_new_tokens=self.config.llm.max_new_tokens,
+                temperature=self.config.llm.temperature,
+            )
+            self.summarizer_model = self._remote_model(
+                prompt_stage="summarization",
+                max_new_tokens=SUMMARIZATION_MAX_NEW_TOKENS,
+                temperature=0.0,
+            )
+            # Kept as the flat/legacy entry point.  It exposes ``classify``
+            # for the intent router and ``generate_response`` for external
+            # callers, without constructing the local ``LLMClient`` (and
+            # therefore without touching torch or a checkpoint).
+            self.llm = self.chat_model
+        else:
+            # The legacy flat client stays available for call sites that
+            # still use it; the planner itself runs through the LangChain
+            # chat model wrapping the same backend ``LLM`` object.
+            self.llm = LLMClient(config=self.config)
+            self.chat_model = LocalChatModel(
+                llm=self.llm.llm,
+                model_name=self.config.llm.model_name,
+                prompt_stage="final",
+            )
+            # Stage A: same backend, short deterministic output, its own
+            # prompt-log slot.  The model stays resident; only the prompt and
+            # token budget differ.
+            self.summarizer_model = LocalChatModel(
+                llm=self.llm.llm,
+                model_name=self.config.llm.model_name,
+                prompt_stage="summarization",
+                max_new_tokens=SUMMARIZATION_MAX_NEW_TOKENS,
+                temperature=0.0,
+                do_sample=False,
+            )
         self.retriever = build_retriever(self.config.retrieval)
         # The LangChain facade over the same knowledge base: the planner
         # speaks the retriever interface, direct callers keep the exact
@@ -51,9 +72,11 @@ class Agent:
         self.kb_retriever = KBRetriever(core=self.retriever)
         self.tools = ToolRegistry()
         # Auto mode uses the hybrid guard/LLM router by default; forced
-        # explain/fix modes deliberately build no classifier.
+        # explain/fix modes deliberately build no classifier.  A remote
+        # adapter has ``classify`` itself; the local wrapper keeps it one
+        # level down on ``LLMClient.llm``.
         self.intent_classifier = build_intent_classifier(
-            self.config.intent, self.llm.llm
+            self.config.intent, getattr(self.llm, "llm", self.llm)
         )
         # Compatibility alias for the timing benchmark and external callers
         # that used ``agent.laya`` / ``agent.planner.laya``.
@@ -65,6 +88,30 @@ class Agent:
             tools=self.tools,
             intent_classifier=self.intent_classifier,
             summarizer=self.summarizer_model,
+        )
+
+    def _remote_model(
+        self,
+        *,
+        prompt_stage: str,
+        max_new_tokens: int,
+        temperature: float,
+    ) -> OpenAICompatibleChatModel:
+        """One stage adapter for the configured OpenAI-compatible endpoint."""
+        cfg = self.config.llm
+        if not str(cfg.api_model or "").strip():
+            raise ValueError(
+                "The OpenAI-compatible provider is selected, but no model "
+                "name is configured. Set one in Settings -> AI Agent."
+            )
+        return OpenAICompatibleChatModel(
+            model_name=str(cfg.api_model).strip(),
+            base_url=str(cfg.api_base_url or "").strip(),
+            api_key=str(cfg.api_key or ""),
+            timeout=max(1.0, float(cfg.api_timeout)),
+            max_new_tokens=int(max_new_tokens),
+            temperature=float(temperature),
+            prompt_stage=prompt_stage,
         )
 
     def _system_prompt(self) -> str:
