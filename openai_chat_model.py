@@ -23,9 +23,10 @@ Cloud's models) puts its answer in ``message.reasoning_content`` and can
 leave ``message.content`` empty or whitespace when the whole response was
 reasoning.  Some compatible gateways use a plain ``reasoning`` field.
 This adapter promotes that field only when the normal content is blank,
-and otherwise keeps it out of the answer.  If a response was cut off
-before either field had text, the request is retried with a larger token
-budget - the same symptom otherwise looks like a random empty answer.
+and otherwise keeps it out of the answer.  If a response was cut off by
+the token budget - with no text or with only part of the answer - the
+request is retried with a larger budget.  Without that, the same symptom
+looks like a random empty answer or an answer that stops mid-sentence.
 """
 
 from __future__ import annotations
@@ -52,8 +53,14 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 #: mean at most three requests, so a broken endpoint still fails quickly.
 _EMPTY_ANSWER_RETRIES = 2
 #: Ceiling for the retry's token budget.  It only rises after a response
-#: produced no text; ordinary requests keep the configured budget.
-_MAX_RETRY_TOKENS = 4096
+#: was empty or hit the configured limit; ordinary requests keep the
+#: configured budget.
+_MAX_RETRY_TOKENS = 8192
+
+#: Finish reasons that mean the provider stopped because the token budget
+#: ran out.  ``length`` is the OpenAI spelling; some gateways use
+#: ``max_tokens``.
+_TRUNCATED_FINISH_REASONS = frozenset({"length", "max_tokens"})
 
 
 def _as_text(content: Any) -> str:
@@ -328,17 +335,23 @@ class OpenAICompatibleChatModel(BaseChatModel):
         temperature: float | None,
         stop: list[str] | None,
     ) -> tuple[str, int | None, int | None, str]:
-        """One generation, retrying the empty-answer failure mode.
+        """One generation, retrying empty and truncated answers.
 
         A reasoning model can spend the whole budget before writing
-        ``content``.  Retrying with double the budget is bounded and turns
-        that into an answer instead of a random-looking error.  When the
+        ``content``, and any model can stop with a partial answer when the
+        configured answer length is too small.  Both cases are retried with
+        double the budget, bounded by :data:`_MAX_RETRY_TOKENS`.  When the
         provider supplies only ``reasoning_content``/``reasoning``, the
         text is promoted: for DeepSeek V4 that is where the response
         lives, and returning nothing would be less truthful than returning
         what the model wrote.
+
+        A partial answer is the last resort.  Returning it after a failed
+        larger request is less surprising than replacing a usable opening
+        with an error, but the ordinary path now gets the complete answer.
         """
         budget = max(1, int(max_tokens))
+        last_answer = ""
         last_finish = ""
         last_prompt_tokens: int | None = None
         last_generated_tokens: int | None = None
@@ -356,27 +369,38 @@ class OpenAICompatibleChatModel(BaseChatModel):
             last_finish = finish_reason
             last_prompt_tokens = prompt_tokens
             last_generated_tokens = generated_tokens
+            truncated = finish_reason in _TRUNCATED_FINISH_REASONS
             if reasoning:
                 last_reasoning = reasoning
 
             if answer:
-                return (
-                    answer, prompt_tokens, generated_tokens, finish_reason,
-                )
-
-            # ``content`` empty with a non-truncated reasoning field is how
-            # DeepSeek V4 reports a reasoning-only terminal turn.  A
-            # truncated one is retried first so the final text has room to
-            # appear.
-            if reasoning and finish_reason != "length":
+                if not truncated:
+                    return (
+                        answer, prompt_tokens, generated_tokens, finish_reason,
+                    )
+                # Keep the partial text but ask once more with room to
+                # finish.  The answer is only returned below if the retry
+                # cannot improve it.
+                last_answer = answer
+            elif reasoning and not truncated:
+                # ``content`` empty with a non-truncated reasoning field is
+                # how DeepSeek V4 reports a reasoning-only terminal turn.
                 return (
                     reasoning, prompt_tokens, generated_tokens, finish_reason,
                 )
 
-            if attempt < _EMPTY_ANSWER_RETRIES:
+            if attempt < _EMPTY_ANSWER_RETRIES and budget < _MAX_RETRY_TOKENS:
                 budget = min(_MAX_RETRY_TOKENS, max(budget + 1, budget * 2))
                 continue
+            break
 
+        if last_answer:
+            return (
+                last_answer,
+                last_prompt_tokens,
+                last_generated_tokens,
+                last_finish,
+            )
         if last_reasoning:
             return (
                 last_reasoning,

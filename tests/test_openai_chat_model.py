@@ -254,6 +254,41 @@ def test_a_truncated_reasoning_turn_is_retried_with_more_room(monkeypatch):
     assert calls[1]["max_tokens"] == 246
 
 
+def test_a_truncated_answer_is_retried_before_it_is_returned(monkeypatch):
+    calls: list[dict] = []
+    replies = [
+        FakeResponse({
+            "choices": [{
+                "message": {"content": "Problem: this answer stops"},
+                "finish_reason": "length",
+            }],
+        }),
+        FakeResponse({
+            "choices": [{
+                "message": {
+                    "content": "Problem: this answer stops in the middle.",
+                },
+                "finish_reason": "stop",
+            }],
+        }),
+    ]
+
+    def fake_urlopen(request, timeout):
+        calls.append(json.loads(request.data.decode("utf-8")))
+        return replies.pop(0)
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+
+    result = _model()._generate([HumanMessage(content="Q")])
+
+    assert result.generations[0].message.content == (
+        "Problem: this answer stops in the middle."
+    )
+    assert len(calls) == 2
+    assert calls[0]["max_tokens"] == 123
+    assert calls[1]["max_tokens"] == 246
+
+
 def test_a_persistently_empty_answer_lists_what_was_tried(monkeypatch):
     calls: list[dict] = []
 
