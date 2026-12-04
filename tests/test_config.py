@@ -25,9 +25,15 @@ def test_defaults():
     assert cfg.intent.mode == "auto"
     assert cfg.intent.classifier == "llm"
     assert cfg.prompt.system_prompt == ""
+    assert cfg.prompt.summarization_prompt == ""
     assert cfg.prompt.include_dataset_structure is True
     assert cfg.prompt.include_file_content is True
-    assert cfg.prompt.effective_system_prompt
+    assert cfg.prompt.effective_system_prompt.startswith(
+        "# BIDS Assistant — System Prompt"
+    )
+    assert cfg.prompt.effective_summarization_prompt.startswith(
+        "You are the evidence summarizer"
+    )
 
 
 def test_agent_drops_each_optional_evidence_section_independently():
@@ -54,8 +60,12 @@ def test_agent_drops_each_optional_evidence_section_independently():
 def test_a_whitespace_prompt_is_the_builtin_prompt():
     cfg = load_config(config_file="__no_such_config__.json")
     cfg.prompt.system_prompt = "   \n  "
+    cfg.prompt.summarization_prompt = "   \n  "
     assert cfg.prompt.effective_system_prompt.lstrip().startswith(
-        "You are a BIDS (Brain Imaging Data Structure) assistant."
+        "# BIDS Assistant — System Prompt"
+    )
+    assert cfg.prompt.effective_summarization_prompt.startswith(
+        "You are the evidence summarizer"
     )
 
 
@@ -143,6 +153,7 @@ def test_save_config_round_trips(tmp_path):
     cfg.intent.classifier = "nli"
     cfg.quality.enabled = False
     cfg.prompt.system_prompt = "Custom instructions."
+    cfg.prompt.summarization_prompt = "Custom summarization."
     cfg.prompt.include_dataset_structure = False
     cfg.prompt.include_file_content = False
 
@@ -168,6 +179,7 @@ def test_save_config_round_trips(tmp_path):
     assert reloaded.intent.classifier == "nli"
     assert reloaded.quality.enabled is False
     assert reloaded.prompt.system_prompt == "Custom instructions."
+    assert reloaded.prompt.summarization_prompt == "Custom summarization."
     assert reloaded.prompt.include_dataset_structure is False
     assert reloaded.prompt.include_file_content is False
 

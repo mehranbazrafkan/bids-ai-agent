@@ -34,7 +34,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Dict
 
-from system_prompt import BIDS_SYSTEM_PROMPT
+from system_prompt import BIDS_SUMMARIZATION_PROMPT, BIDS_SYSTEM_PROMPT
 
 _ENV_PREFIX = "BIDS_AGENT_"
 _CONFIG_FILE_ENV = "BIDS_AGENT_CONFIG_FILE"
@@ -283,6 +283,9 @@ class PromptConfig:
     used, so the default wording can evolve without freezing a copy in every
     user's ``config.json``.
 
+    ``summarization_prompt`` is the same override for Stage A. Empty means
+    :data:`system_prompt.BIDS_SUMMARIZATION_PROMPT` is used.
+
     ``include_dataset_structure`` controls the optional condensed tree of the
     project the finding belongs to. It is on by default because it helps with
     path and folder questions; turning it off saves prompt tokens when the
@@ -294,6 +297,7 @@ class PromptConfig:
     """
 
     system_prompt: str = ""
+    summarization_prompt: str = ""
     include_dataset_structure: bool = True
     include_file_content: bool = True
 
@@ -301,6 +305,14 @@ class PromptConfig:
     def effective_system_prompt(self) -> str:
         """The instructions actually used: the override or the built-in."""
         return (self.system_prompt or "").strip() or BIDS_SYSTEM_PROMPT
+
+    @property
+    def effective_summarization_prompt(self) -> str:
+        """Stage A instructions actually used: the override or the built-in."""
+        return (
+            (self.summarization_prompt or "").strip()
+            or BIDS_SUMMARIZATION_PROMPT
+        )
 
 
 @dataclass

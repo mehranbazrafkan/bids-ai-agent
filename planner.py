@@ -87,6 +87,7 @@ from prompts import (
     BIDS_PROMPT,
     SUMMARY_PLACEHOLDER,
     SUMMARIZATION_PROMPT,
+    SUMMARIZATION_SYSTEM_PROMPT,
     render_final_content,
     render_summarization_content,
     render_system_content,
@@ -188,12 +189,17 @@ class Planner:
         laya: Optional[Any] = None,
         intent_classifier: Optional[Any] = None,
         summarizer: Optional[Any] = None,
+        summarization_prompt: Optional[str] = None,
     ):
         self.llm = llm
         # Stage A runs on the same backend by default, but a separate adapter
         # is allowed: Agent supplies one whose prompt-log stage and token
         # budget are configured for summarization.
         self.summarizer = summarizer if summarizer is not None else llm
+        self.summarization_prompt = (
+            str(summarization_prompt or "").strip()
+            or SUMMARIZATION_SYSTEM_PROMPT
+        )
         # The planner speaks the LangChain retriever interface; a raw
         # ``Retriever`` is wrapped on the spot so either spelling works. None
         # means the knowledge base is switched off in Settings.
@@ -357,6 +363,7 @@ class Planner:
             retrieval=retrieval,
             dataset_structure=dataset_structure,
             file_content=file_content,
+            system_prompt=self.summarization_prompt,
         )
         final_content = render_final_content(
             system_prompt=system_prompt,
@@ -510,6 +517,7 @@ class Planner:
             retrieval=retrieval,
             dataset_structure=state["dataset_structure"],
             file_content=state["file_content"],
+            system_prompt=self.summarization_prompt,
         )
         return {
             # Stage A consumes this key, then Stage B overwrites it.

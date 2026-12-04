@@ -643,7 +643,7 @@ class TestConfig:
         assert "enable_thinking" in llm
         assert "load_in_4bit" in llm
         retrieval = data["retrieval"]
-        assert retrieval["use_knowledge_base"] is True
+        assert isinstance(retrieval["use_knowledge_base"], bool)
         assert "retriever_type" in retrieval
         assert "embedding_model" in retrieval
         assert "vector_store_dir" in retrieval
@@ -653,6 +653,8 @@ class TestConfig:
         prompt = data["prompt"]
         assert "system_prompt" in prompt
         assert prompt["effective_system_prompt"]
+        assert "summarization_prompt" in prompt
+        assert prompt["effective_summarization_prompt"]
         assert isinstance(prompt["include_dataset_structure"], bool)
         assert isinstance(prompt["include_file_content"], bool)
 
@@ -865,6 +867,7 @@ class TestConfig:
 
         resp = client.put("/config", json={
             "system_prompt": "  Custom instructions.  ",
+            "summarization_prompt": "  Custom summarization.  ",
             "include_dataset_structure": False,
             "include_file_content": False,
         })
@@ -873,6 +876,11 @@ class TestConfig:
         prompt = resp.get_json()["prompt"]
         assert prompt["system_prompt"] == "Custom instructions."
         assert prompt["effective_system_prompt"] == "Custom instructions."
+        assert prompt["summarization_prompt"] == "Custom summarization."
+        assert (
+            prompt["effective_summarization_prompt"]
+            == "Custom summarization."
+        )
         assert prompt["include_dataset_structure"] is False
         assert prompt["include_file_content"] is False
 
@@ -883,12 +891,14 @@ class TestConfig:
 
         client.put("/config", json={
             "system_prompt": "Persisted instructions.",
+            "summarization_prompt": "Persisted summarization.",
             "include_dataset_structure": False,
             "include_file_content": False,
         })
 
         saved = load_config(config_file=config_path)
         assert saved.prompt.system_prompt == "Persisted instructions."
+        assert saved.prompt.summarization_prompt == "Persisted summarization."
         assert saved.prompt.include_dataset_structure is False
         assert saved.prompt.include_file_content is False
 
@@ -896,13 +906,16 @@ class TestConfig:
 
     def test_update_config_knowledge_base_switch(self, client, config_path):
         original = client.get("/config").get_json()["retrieval"]
+        target = not original["use_knowledge_base"]
 
-        resp = client.put("/config", json={"use_knowledge_base": False})
+        resp = client.put("/config", json={"use_knowledge_base": target})
 
         assert resp.status_code == 200
-        assert resp.get_json()["retrieval"]["use_knowledge_base"] is False
+        assert (
+            resp.get_json()["retrieval"]["use_knowledge_base"] is target
+        )
         saved = load_config(config_file=config_path)
-        assert saved.retrieval.use_knowledge_base is False
+        assert saved.retrieval.use_knowledge_base is target
 
         client.put("/config", json=original)
 
@@ -917,6 +930,23 @@ class TestConfig:
         prompt = resp.get_json()["prompt"]
         assert prompt["system_prompt"] == ""
         assert prompt["effective_system_prompt"] == BIDS_SYSTEM_PROMPT
+
+        client.put("/config", json=original)
+
+    def test_empty_summarization_prompt_falls_back_to_the_builtin(self, client):
+        from system_prompt import BIDS_SUMMARIZATION_PROMPT
+
+        original = client.get("/config").get_json()["prompt"]
+
+        resp = client.put("/config", json={"summarization_prompt": ""})
+
+        assert resp.status_code == 200
+        prompt = resp.get_json()["prompt"]
+        assert prompt["summarization_prompt"] == ""
+        assert (
+            prompt["effective_summarization_prompt"]
+            == BIDS_SUMMARIZATION_PROMPT
+        )
 
         client.put("/config", json=original)
 

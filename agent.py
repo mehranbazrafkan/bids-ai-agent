@@ -94,6 +94,9 @@ class Agent:
             tools=self.tools,
             intent_classifier=self.intent_classifier,
             summarizer=self.summarizer_model,
+            summarization_prompt=(
+                self.config.prompt.effective_summarization_prompt
+            ),
         )
 
     def _remote_model(

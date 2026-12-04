@@ -32,7 +32,7 @@ from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 
 from answer_contract import AnswerContract, render_contract
-from system_prompt import BIDS_SYSTEM_PROMPT
+from system_prompt import BIDS_SUMMARIZATION_PROMPT, BIDS_SYSTEM_PROMPT
 
 # ---------------------------------------------------------------------------
 # Section texts (verbatim from the original planner)
@@ -75,24 +75,12 @@ REJECTION_INSTRUCTION = (
     "they do not apply."
 )
 
-#: The summarization agent's own, deliberately short system prompt.  It is
-#: *not* the main answer-writing system prompt: that one belongs to the final
-#: stage, after the evidence has been condensed.  Keeping this instruction
-#: short is the point of the split — the summarizer's only job is to carry
-#: evidence forward faithfully, not to answer the user.
-SUMMARIZATION_SYSTEM_PROMPT = (
-    "You are the evidence summarizer for a BIDS validation assistant. "
-    "Read the issue, dataset/file evidence, retrieved records, and retrieval "
-    "note below. Produce a compact, faithful summary for the answer-writing "
-    "agent. Spend a sentence or two explaining what the issue is and why it "
-    "matters in plain language, using only the evidence supplied, while "
-    "preserving the issue's exact wording, field/path names, versions, "
-    "quoted values, record IDs, and each record's role (direct, supporting, "
-    "background, or inapplicable). State when no direct record exists. Do not "
-    "invent, infer, or recommend anything, do not upgrade a validator or "
-    "BIDS-Manager check into a BIDS requirement, and do not write the final "
-    "answer or a fix plan. Return only the summary."
-)
+#: The summarization agent's own system prompt.  It is *not* the main
+#: answer-writing system prompt: that one belongs to the final stage, after
+#: the evidence has been condensed.  The wording lives in
+#: :mod:`system_prompt` so Settings can show the installed built-in text and
+#: the runtime override can fall back to it without a second copy.
+SUMMARIZATION_SYSTEM_PROMPT = BIDS_SUMMARIZATION_PROMPT
 
 #: Shown in an exported prompt where the summarization agent's live output
 #: would be inserted.  Prompt export never runs a model, so no real summary
@@ -425,15 +413,18 @@ def render_summarization_content(
     retrieval: Optional[Any],
     dataset_structure: Optional[str] = None,
     file_content: Optional[str] = None,
+    system_prompt: Optional[str] = None,
 ) -> str:
     """Assemble Stage A — the evidence the summarization agent receives.
 
     This is the only place raw issue, dataset and retrieval content appears
-    in the two-stage pipeline.  The summary prompt is the separate, short
-    :data:`SUMMARIZATION_SYSTEM_PROMPT`; the main answer-writing system prompt
-    is intentionally absent here.
+    in the two-stage pipeline.  ``system_prompt`` is the summarization
+    instruction selected in Settings (empty means the built-in
+    :data:`SUMMARIZATION_SYSTEM_PROMPT`); the main answer-writing system
+    prompt is intentionally absent here.
     """
-    parts: List[str] = [SUMMARIZATION_SYSTEM_PROMPT]
+    instructions = str(system_prompt or "").strip() or SUMMARIZATION_SYSTEM_PROMPT
+    parts: List[str] = [instructions]
     parts.append(issue_section(context))
     file_part = file_evidence_section(dataset_structure, file_content)
     if file_part:

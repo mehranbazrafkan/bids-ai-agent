@@ -483,6 +483,10 @@ def get_config():
         "prompt": {
             "system_prompt": CONFIG.prompt.system_prompt,
             "effective_system_prompt": CONFIG.prompt.effective_system_prompt,
+            "summarization_prompt": CONFIG.prompt.summarization_prompt,
+            "effective_summarization_prompt": (
+                CONFIG.prompt.effective_summarization_prompt
+            ),
             "include_dataset_structure": CONFIG.prompt.include_dataset_structure,
             "include_file_content": CONFIG.prompt.include_file_content,
         },
@@ -666,6 +670,11 @@ def update_config():
     if "system_prompt" in data:
         prompt = CONFIG.prompt
         prompt.system_prompt = str(data["system_prompt"] or "").strip()
+    if "summarization_prompt" in data:
+        prompt = CONFIG.prompt
+        prompt.summarization_prompt = str(
+            data["summarization_prompt"] or ""
+        ).strip()
     if "include_dataset_structure" in data:
         value = data["include_dataset_structure"]
         CONFIG.prompt.include_dataset_structure = (

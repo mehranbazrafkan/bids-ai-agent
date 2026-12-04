@@ -63,17 +63,18 @@ def test_system_prompt_is_the_single_source_of_truth():
 
 def test_system_prompt_keeps_the_capability_boundary():
     # Pin the structural claims a rewrite must keep, so changing the
-    # wording stays deliberate. This is the pre-66f6a3b8 prompt.
+    # wording stays deliberate.
     assert BIDS_SYSTEM_PROMPT.lstrip().startswith(
-        "You are a BIDS (Brain Imaging Data Structure) assistant."
+        "# BIDS Assistant — System Prompt"
     )
-    assert "CAPABILITY BOUNDARY — EXPLANATION ONLY:" in BIDS_SYSTEM_PROMPT
+    assert "## 1. CAPABILITY BOUNDARY" in BIDS_SYSTEM_PROMPT
     assert "You explain and advise." in BIDS_SYSTEM_PROMPT
-    assert (
-        "HOW TO USE THE PROVIDED INFORMATION (in priority order):"
-        in BIDS_SYSTEM_PROMPT
+    assert "## 2. EVIDENCE PRIORITY" in BIDS_SYSTEM_PROMPT
+    assert "## 3. GROUNDING AND REASONING RULES" in BIDS_SYSTEM_PROMPT
+    assert "## 4. EXAMPLE AND OUTPUT RESTRICTIONS" in BIDS_SYSTEM_PROMPT
+    assert "Do not generate JSON examples or JSON-like examples." in (
+        BIDS_SYSTEM_PROMPT
     )
-    assert "GROUND RULES:" in BIDS_SYSTEM_PROMPT
     assert "**Problem**" in BIDS_SYSTEM_PROMPT
     assert "**Why**" in BIDS_SYSTEM_PROMPT
     assert "**How to Fix**" in BIDS_SYSTEM_PROMPT
@@ -257,13 +258,25 @@ def test_retrieval_note_tracks_relevance_and_quality():
 # ---------------------------------------------------------------------------
 
 
-def test_summarization_prompt_also_asks_what_the_issue_means():
-    assert "explaining what the issue is and why it matters" in (
+def test_summarization_prompt_keeps_the_issue_focus():
+    assert "You are the evidence summarizer" in SUMMARIZATION_SYSTEM_PROMPT
+    assert "Preserve the exact issue message" in SUMMARIZATION_SYSTEM_PROMPT
+    assert "`Authors: [TODO]` means an array containing a placeholder" in (
         SUMMARIZATION_SYSTEM_PROMPT
     )
-    assert "do not write the final answer or a fix plan" in (
+    assert "Do not write the final answer or a fix plan." in (
         SUMMARIZATION_SYSTEM_PROMPT
     )
+
+
+def test_summarization_content_accepts_a_settings_override():
+    text = render_summarization_content(
+        context="CTX",
+        retrieval=FakeRetrieval(),
+        system_prompt="CUSTOM STAGE A",
+    )
+    assert text.startswith("CUSTOM STAGE A")
+    assert SUMMARIZATION_SYSTEM_PROMPT not in text
 
 
 def test_summarization_prompt_has_only_its_own_short_system_and_evidence():

@@ -15,7 +15,13 @@ import urllib.request
 import agent as agent_module
 import prompt_log
 import pytest
-from config import AgentConfig, IntentConfig, LLMConfig, RetrievalConfig
+from config import (
+    AgentConfig,
+    IntentConfig,
+    LLMConfig,
+    PromptConfig,
+    RetrievalConfig,
+)
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from openai_chat_model import OpenAICompatibleChatModel
 
@@ -389,6 +395,7 @@ def test_agent_uses_the_remote_provider_for_both_stages(monkeypatch):
             self.llm = llm
             self.retriever = retriever
             self.summarizer = kwargs.get("summarizer")
+            self.summarization_prompt = kwargs.get("summarization_prompt")
 
     monkeypatch.setattr(agent_module, "LLMClient", ForbiddenLocalClient)
     monkeypatch.setattr(agent_module, "build_retriever", lambda cfg: object())
@@ -404,6 +411,7 @@ def test_agent_uses_the_remote_provider_for_both_stages(monkeypatch):
             max_new_tokens=777,
         ),
         intent=IntentConfig(mode="explain"),
+        prompt=PromptConfig(summarization_prompt="STAGE A CUSTOM"),
     )
     built = agent_module.Agent(config=config)
 
@@ -418,6 +426,7 @@ def test_agent_uses_the_remote_provider_for_both_stages(monkeypatch):
     # left on the local backend when the provider is remote.
     assert built.planner.llm is built.chat_model
     assert built.planner.summarizer is built.summarizer_model
+    assert built.planner.summarization_prompt == "STAGE A CUSTOM"
     # The legacy flat entry point is the same backend, not a local client.
     assert built.llm is built.chat_model
 

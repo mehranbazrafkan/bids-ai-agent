@@ -185,6 +185,51 @@ class TestExplainPath:
         assert result.retrieval_found is True
         assert result.retrieval_quality == "rule_exact"
 
+    def test_custom_summarization_prompt_replaces_stage_a_instructions(
+        self, kb_retriever,
+    ):
+        llm = SpyLLM(response="An explanation.")
+        laya = SpyLaya(LayaDecision(INTENT_EXPLAIN, 0.92, "laya"))
+        p = Planner(
+            llm=llm,
+            retriever=kb_retriever,
+            tools=SpyRegistry(),
+            laya=laya,
+            summarization_prompt="CUSTOM STAGE A INSTRUCTIONS",
+        )
+
+        p.execute(
+            system_prompt="SYSTEM BOUNDARY",
+            user_input="What does this error mean?",
+            context=ISSUE_001,
+        )
+
+        summary_prompt = llm.calls[0][0].content
+        final_prompt = llm.calls[1][0].content
+        assert summary_prompt.startswith("CUSTOM STAGE A INSTRUCTIONS")
+        assert "You are the evidence summarizer" not in summary_prompt
+        assert "CUSTOM STAGE A INSTRUCTIONS" not in final_prompt
+
+    def test_custom_summarization_prompt_is_used_by_prompt_export(
+        self, kb_retriever,
+    ):
+        p = Planner(
+            llm=SpyLLM(),
+            retriever=kb_retriever,
+            tools=SpyRegistry(),
+            summarization_prompt="CUSTOM STAGE A INSTRUCTIONS",
+        )
+
+        built = p.build_prompt(
+            system_prompt="SYSTEM BOUNDARY",
+            user_input="What does this error mean?",
+            context=ISSUE_001,
+        )
+
+        assert built["summarization"]["system_prompt"].startswith(
+            "CUSTOM STAGE A INSTRUCTIONS"
+        )
+
     def test_no_retriever_means_no_knowledge_lookup(self):
         """Settings can switch the knowledge base off completely.
 
