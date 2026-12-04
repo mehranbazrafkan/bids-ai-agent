@@ -65,11 +65,17 @@ class Agent:
                 temperature=0.0,
                 do_sample=False,
             )
-        self.retriever = build_retriever(self.config.retrieval)
-        # The LangChain facade over the same knowledge base: the planner
-        # speaks the retriever interface, direct callers keep the exact
-        # structured API through the delegation.
-        self.kb_retriever = KBRetriever(core=self.retriever)
+        # The knowledge-base switch is a real off switch, not a filter: with
+        # it off nothing opens the JSONL knowledge file or loads the embedding
+        # model. The planner treats ``None`` as "retrieval not performed".
+        self.retriever = None
+        self.kb_retriever = None
+        if self.config.retrieval.use_knowledge_base:
+            self.retriever = build_retriever(self.config.retrieval)
+            # The LangChain facade over the same knowledge base: the planner
+            # speaks the retriever interface, direct callers keep the exact
+            # structured API through the delegation.
+            self.kb_retriever = KBRetriever(core=self.retriever)
         self.tools = ToolRegistry()
         # Auto mode uses the hybrid guard/LLM router by default; forced
         # explain/fix modes deliberately build no classifier.  A remote

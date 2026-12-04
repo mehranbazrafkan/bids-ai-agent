@@ -433,6 +433,7 @@ def get_config():
             "torch_dtype": llm.torch_dtype,
         },
         "retrieval": {
+            "use_knowledge_base": retrieval.use_knowledge_base,
             "knowledge_base_dir": retrieval.knowledge_base_dir,
             "min_best_score": retrieval.min_best_score,
             "default_top_k": retrieval.default_top_k,
@@ -570,6 +571,12 @@ def update_config():
         llm.torch_dtype = data["torch_dtype"]
 
     # Update retrieval settings
+    if "use_knowledge_base" in data:
+        value = data["use_knowledge_base"]
+        retrieval.use_knowledge_base = (
+            value if isinstance(value, bool)
+            else str(value).strip().lower() in ("1", "true", "yes", "on")
+        )
     if "knowledge_base_dir" in data:
         retrieval.knowledge_base_dir = data["knowledge_base_dir"]
     if "min_best_score" in data:

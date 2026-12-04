@@ -523,7 +523,7 @@ class TestEmptyAndMissRetrieval:
         result, prompt = plan(kb, {}, "")
         assert result.retrieval_found is None
         assert result.retrieval_quality is None
-        assert ("No retrieval was performed (no issue context provided)"
+        assert ("No knowledge-base retrieval was performed for this request."
                 in prompt)
         assert "No relevant knowledge-base record was found" not in prompt
         assert result.diagnostics["retrieval"] == {"performed": False}

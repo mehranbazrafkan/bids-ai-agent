@@ -225,7 +225,7 @@ def test_retrieval_outcomes_are_rendered_distinctly():
     assert "EVIDENCE" not in missed
     # not performed
     skipped = render_system_content("SYS", "CTX", None)
-    assert ("No retrieval was performed (no issue context provided)"
+    assert ("No knowledge-base retrieval was performed for this request."
             in skipped)
 
 
@@ -255,6 +255,15 @@ def test_retrieval_note_tracks_relevance_and_quality():
 # ---------------------------------------------------------------------------
 # Stage separation
 # ---------------------------------------------------------------------------
+
+
+def test_summarization_prompt_also_asks_what_the_issue_means():
+    assert "explaining what the issue is and why it matters" in (
+        SUMMARIZATION_SYSTEM_PROMPT
+    )
+    assert "do not write the final answer or a fix plan" in (
+        SUMMARIZATION_SYSTEM_PROMPT
+    )
 
 
 def test_summarization_prompt_has_only_its_own_short_system_and_evidence():

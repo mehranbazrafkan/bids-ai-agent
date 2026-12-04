@@ -15,7 +15,7 @@ import urllib.request
 import agent as agent_module
 import prompt_log
 import pytest
-from config import AgentConfig, IntentConfig, LLMConfig
+from config import AgentConfig, IntentConfig, LLMConfig, RetrievalConfig
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from openai_chat_model import OpenAICompatibleChatModel
 
@@ -420,3 +420,39 @@ def test_agent_uses_the_remote_provider_for_both_stages(monkeypatch):
     assert built.planner.summarizer is built.summarizer_model
     # The legacy flat entry point is the same backend, not a local client.
     assert built.llm is built.chat_model
+
+
+def test_agent_builds_no_retriever_when_the_knowledge_base_is_off(monkeypatch):
+    class ForbiddenLocalClient:
+        def __init__(self, *args, **kwargs):
+            raise AssertionError("the local LLM must not be constructed")
+
+    class FakePlanner:
+        def __init__(self, llm, retriever, **kwargs):
+            self.llm = llm
+            self.retriever = retriever
+            self.summarizer = kwargs.get("summarizer")
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("the knowledge base must not be opened")
+
+    monkeypatch.setattr(agent_module, "LLMClient", ForbiddenLocalClient)
+    monkeypatch.setattr(agent_module, "build_retriever", forbidden)
+    monkeypatch.setattr(agent_module, "KBRetriever", forbidden)
+    monkeypatch.setattr(agent_module, "Planner", FakePlanner)
+
+    config = AgentConfig(
+        llm=LLMConfig(
+            provider="openai",
+            api_base_url="http://provider.test/v1",
+            api_key="token",
+            api_model="remote-model",
+        ),
+        retrieval=RetrievalConfig(use_knowledge_base=False),
+        intent=IntentConfig(mode="explain"),
+    )
+    built = agent_module.Agent(config=config)
+
+    assert built.retriever is None
+    assert built.kb_retriever is None
+    assert built.planner.retriever is None

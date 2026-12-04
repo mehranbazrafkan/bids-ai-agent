@@ -183,7 +183,7 @@ class Planner:
     def __init__(
         self,
         llm: Any,
-        retriever: Retriever,
+        retriever: Optional[Retriever],
         tools: Optional[ToolRegistry] = None,
         laya: Optional[Any] = None,
         intent_classifier: Optional[Any] = None,
@@ -195,11 +195,14 @@ class Planner:
         # budget are configured for summarization.
         self.summarizer = summarizer if summarizer is not None else llm
         # The planner speaks the LangChain retriever interface; a raw
-        # ``Retriever`` is wrapped on the spot so either spelling works.
-        self.retriever: KBRetriever = (
-            retriever if isinstance(retriever, KBRetriever)
-            else KBRetriever(core=retriever)
-        )
+        # ``Retriever`` is wrapped on the spot so either spelling works. None
+        # means the knowledge base is switched off in Settings.
+        self.retriever: Optional[KBRetriever] = None
+        if retriever is not None:
+            self.retriever = (
+                retriever if isinstance(retriever, KBRetriever)
+                else KBRetriever(core=retriever)
+            )
         # Kept for the future tool-execution phase; never dispatched here.
         self.tools = tools if tools is not None else ToolRegistry()
 
@@ -725,10 +728,12 @@ class Planner:
     ) -> Optional[RetrievalResult]:
         """Retrieve issue knowledge explicitly; a miss stays a miss.
 
-        Returns None when there is nothing sensible to retrieve (no
-        context and an empty question), so callers can distinguish
-        "not retrieved" from "retrieved and missed".
+        Returns None when retrieval is switched off or there is nothing
+        sensible to retrieve (no context and an empty question), so callers
+        can distinguish "not retrieved" from "retrieved and missed".
         """
+        if self.retriever is None:
+            return None
         if isinstance(context, dict) and self._has_issue_context(context):
             return self.retriever.retrieve_issue_structured(
                 context, user_question=user_prompt

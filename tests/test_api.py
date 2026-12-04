@@ -643,6 +643,7 @@ class TestConfig:
         assert "enable_thinking" in llm
         assert "load_in_4bit" in llm
         retrieval = data["retrieval"]
+        assert retrieval["use_knowledge_base"] is True
         assert "retriever_type" in retrieval
         assert "embedding_model" in retrieval
         assert "vector_store_dir" in retrieval
@@ -890,6 +891,18 @@ class TestConfig:
         assert saved.prompt.system_prompt == "Persisted instructions."
         assert saved.prompt.include_dataset_structure is False
         assert saved.prompt.include_file_content is False
+
+        client.put("/config", json=original)
+
+    def test_update_config_knowledge_base_switch(self, client, config_path):
+        original = client.get("/config").get_json()["retrieval"]
+
+        resp = client.put("/config", json={"use_knowledge_base": False})
+
+        assert resp.status_code == 200
+        assert resp.get_json()["retrieval"]["use_knowledge_base"] is False
+        saved = load_config(config_file=config_path)
+        assert saved.retrieval.use_knowledge_base is False
 
         client.put("/config", json=original)
 

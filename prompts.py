@@ -84,12 +84,14 @@ SUMMARIZATION_SYSTEM_PROMPT = (
     "You are the evidence summarizer for a BIDS validation assistant. "
     "Read the issue, dataset/file evidence, retrieved records, and retrieval "
     "note below. Produce a compact, faithful summary for the answer-writing "
-    "agent. Preserve the issue's exact wording, field/path names, versions, "
+    "agent. Spend a sentence or two explaining what the issue is and why it "
+    "matters in plain language, using only the evidence supplied, while "
+    "preserving the issue's exact wording, field/path names, versions, "
     "quoted values, record IDs, and each record's role (direct, supporting, "
     "background, or inapplicable). State when no direct record exists. Do not "
     "invent, infer, or recommend anything, do not upgrade a validator or "
-    "BIDS-Manager check into a BIDS requirement, and do not answer the user. "
-    "Return only the summary."
+    "BIDS-Manager check into a BIDS requirement, and do not write the final "
+    "answer or a fix plan. Return only the summary."
 )
 
 #: Shown in an exported prompt where the summarization agent's live output
@@ -356,7 +358,7 @@ def retrieved_knowledge_section(retrieval: Optional[Any]) -> str:
     if retrieval is None:
         return (
             "[Retrieved BIDS Knowledge]\n"
-            "No retrieval was performed (no issue context provided)."
+            "No knowledge-base retrieval was performed for this request."
         )
     if not retrieval.found:
         section = (

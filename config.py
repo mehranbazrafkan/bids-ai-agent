@@ -140,6 +140,11 @@ class RetrievalConfig:
     # from this one file; there are no auxiliary files (no relationships,
     # no sources) — the retriever never opens anything else.
     knowledge_file: str = "knowledge_base.jsonl"
+    # Master switch. When false, the agent builds no retriever at all: no
+    # knowledge file is read, no embedding model is loaded, and prompts say
+    # that retrieval was not performed. Explanations are then grounded only
+    # in the finding, dataset structure and file digest.
+    use_knowledge_base: bool = True
     # Minimum score a record must reach to be considered a real match. For a
     # large KB this floor rejects boilerplate-driven noise (e.g. generic
     # tokens like "Funding"); for a small KB it is scaled down automatically

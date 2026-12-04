@@ -185,6 +185,35 @@ class TestExplainPath:
         assert result.retrieval_found is True
         assert result.retrieval_quality == "rule_exact"
 
+    def test_no_retriever_means_no_knowledge_lookup(self):
+        """Settings can switch the knowledge base off completely.
+
+        The planner must not call a retriever in that case, and the prompt
+        must say that retrieval was not performed rather than pretending a
+        record was searched and missed.
+        """
+        llm = SpyLLM(response="An explanation from the issue alone.")
+        laya = SpyLaya(LayaDecision(INTENT_EXPLAIN, 0.92, "laya"))
+        p, _, _, _ = make_planner(laya=laya, llm=llm, retriever=None)
+
+        result = p.execute(
+            system_prompt="SYSTEM BOUNDARY",
+            user_input="What does this error mean?",
+            context=ISSUE_001,
+        )
+
+        assert p.retriever is None
+        assert result.retrieval_found is None
+        assert result.retrieval_quality is None
+        summary_prompt = llm.calls[0][0].content
+        final_prompt = llm.calls[1][0].content
+        assert (
+            "No knowledge-base retrieval was performed for this request."
+            in summary_prompt
+        )
+        assert "=== Knowledge Item" not in summary_prompt
+        assert "[Retrieved BIDS Knowledge" not in final_prompt
+
     def test_intent_classifier_receives_only_user_input(self, kb_retriever):
         """Issue context must not contaminate the intent decision."""
         laya = SpyLaya(LayaDecision(INTENT_EXPLAIN, 0.92, "laya"))

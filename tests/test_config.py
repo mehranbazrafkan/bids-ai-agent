@@ -16,6 +16,7 @@ def test_defaults():
     assert cfg.llm.provider == "local"
     assert cfg.llm.active_model_name == cfg.llm.model_name
     assert cfg.llm.uses_remote_provider is False
+    assert cfg.retrieval.use_knowledge_base is True
     assert cfg.retrieval.knowledge_base_dir == "./knowledge-base"
     assert cfg.retrieval.min_best_score == 3.0
     assert cfg.retrieval.lazy_raw_content is True
@@ -134,6 +135,7 @@ def test_save_config_round_trips(tmp_path):
     cfg.llm.api_key = "sk-round-trip"
     cfg.llm.api_model = "qwen2.5:7b"
     cfg.llm.api_timeout = 45.0
+    cfg.retrieval.use_knowledge_base = False
     cfg.retrieval.default_top_k = 2
     cfg.retrieval.retriever_type = "embedding"
     cfg.retrieval.embedding_model = "test/embedder"
@@ -158,6 +160,7 @@ def test_save_config_round_trips(tmp_path):
     assert reloaded.llm.api_model == "qwen2.5:7b"
     assert reloaded.llm.api_timeout == pytest.approx(45.0)
     assert reloaded.llm.active_model_name == "qwen2.5:7b"
+    assert reloaded.retrieval.use_knowledge_base is False
     assert reloaded.retrieval.default_top_k == 2
     assert reloaded.retrieval.retriever_type == "embedding"
     assert reloaded.retrieval.embedding_model == "test/embedder"
